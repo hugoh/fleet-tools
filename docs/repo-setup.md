@@ -16,9 +16,9 @@ Run from `fleet-tools/`:
 - **`merge sync`** — auto-merge, delete-branch-on-merge, PR-branch auto-update.
 - **`protection sync`** — require status checks + a PR (0 approvals, no direct
   pushes) before merging. Required contexts are sampled from the latest PR's
-  own-workflow check runs. Public repos use classic branch protection; private
-  repos (no classic protection on this plan) get an equivalent branch ruleset
-  with an owner bypass, so you can still push straight to their default branch.
+  own-workflow check runs. Public repos use classic branch protection. Private
+  repos on the Free plan get neither classic protection nor rulesets, so nothing
+  is enforced on them.
 - **`security sync`** — Dependabot alerts (all repos; security-update PRs are
   turned off) + (public repos) secret scanning, private vulnerability
   reporting, CodeQL default setup.
@@ -122,14 +122,16 @@ to `ci-gate`'s `needs`, not adding a required check by name.
 
 ```text
 cd fleet-tools
-./repo-admin.sh repo scaffold ../my-new-repo --release --tests python
+./repo-admin.sh repo scaffold ../my-new-repo --private --release --tests python
 /project-setup                       # from the new repo: jj policy + CLAUDE.md
 # review, jj commit
 gh repo create hugoh/my-new-repo --private --source ../my-new-repo --push
 ./repo-admin.sh sync my-new-repo     # merge / protection / security
 ```
 
-Flags: `--release`, `--pypi` (implies `--release`; PyPI publish job +
+Flags: `--private` (fewer Actions minutes: secret scan inside `hk`, `ci-gate`
+only with `--release`, Renovate rebases only on conflict), `--release`,
+`--pypi` (implies `--release`; PyPI publish job +
 `package-check`), `--pypi-publish-ref`, `--alls-green-ref`, `--pages`, `--action`
 (Marketplace/action repo — adds `action.yml` + major-tag move),
 `--rerun-transient`, `--tests {none,python}`, `--shell`, `--apt-packages`,

@@ -96,6 +96,7 @@ OVERLAYS: tuple[tuple[str, str], ...] = (
     ("pages", "pages"),
     ("action", "action"),
     ("rerun-transient", "rerun_transient"),
+    ("private", "private"),
 )
 
 
@@ -185,6 +186,7 @@ def _context(args: argparse.Namespace, name: str) -> dict[str, object]:
         "default_branch": args.default_branch,
         "gh_workflows_ref": _resolve_ref("hugoh/gh-workflows", args.gh_workflows_ref),
         "release": bool(args.release),
+        "private": bool(args.private),
         "pypi": bool(args.pypi),
         "alls_green_ref": _resolve_ref("re-actors/alls-green", args.alls_green_ref),
         "pypi_publish_ref": (
@@ -331,7 +333,8 @@ async def run(args: argparse.Namespace) -> int:
     print("\nnext:")
     print("  - /project-setup            (jj policy + raw-git block in CLAUDE.md)")
     print("  - review, then `jj commit`")
-    print("  - gh repo create hugoh/" + name + " --private --source . --push")
+    visibility = "--private" if args.private else "--public"
+    print(f"  - gh repo create hugoh/{name} {visibility} --source . --push")
     print("  - ./repo-admin.sh sync " + name)
     return 0
 
@@ -349,6 +352,12 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--pypi-publish-ref",
         help="pin for pypa/gh-action-pypi-publish (default: latest release)",
+    )
+    p.add_argument(
+        "--private",
+        action="store_true",
+        help="private repo: spend fewer Actions minutes (secret scan inside hk, "
+        "no ci-gate without a release, Renovate rebases only on conflict)",
     )
     p.add_argument("--pages", action="store_true", help="add pages.yml")
     p.add_argument(
