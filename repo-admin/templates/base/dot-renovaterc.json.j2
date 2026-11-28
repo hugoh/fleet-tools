@@ -1,9 +1,14 @@
-<% if action %>
+<% if action or private %>
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "github>hugoh/renovate-config",
-    "github>hugoh/renovate-config//presets/action-file"
+<% if action %>
+    "github>hugoh/renovate-config//presets/action-file"<% if private %>,<% endif +%>
+<% endif %>
+<% if private %>
+    "github>hugoh/renovate-config//presets/private"
+<% endif %>
   ]
 }
 <% else %>

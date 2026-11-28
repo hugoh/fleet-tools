@@ -21,8 +21,11 @@ jobs:
       contents: read
       packages: read
       statuses: write
-<% if pre_hk or apt_packages %>
+<% if private or pre_hk or apt_packages %>
     with:
+<% if private %>
+      secret-scan: true
+<% endif %>
 <% if pre_hk %>
       pre-hk: << pre_hk >>
 <% endif %>
@@ -30,6 +33,7 @@ jobs:
       apt-packages: << apt_packages >>
 <% endif %>
 <% endif %>
+<% if release or not private %>
 
   # The single required status check<% if release %>, and the only thing `release` waits for<% endif %>.
   # Every job that must pass before merging<% if release %> or releasing<% endif %> goes in `needs`;
@@ -45,6 +49,7 @@ jobs:
       - uses: re-actors/alls-green@<< alls_green_ref >>
         with:
           jobs: ${{ toJSON(needs) }}
+<% endif %>
 <% if release %>
 
   release:

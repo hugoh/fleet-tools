@@ -38,7 +38,9 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   (`hk.pkl`, `mise.toml`, `.renovaterc.json`, editor/lint config, `LICENSE`)
   plus the workflow callers the feature flags ask for (`--release`,
   `--pypi`, `--pages`, `--action`, `--rerun-transient`; `ci.yml` holds `hk`,
-  the `ci-gate` job and, with `--release`, the release jobs that wait on it),
+  the `ci-gate` job and, with `--release`, the release jobs that wait on it;
+  `--private` saves Actions minutes: `hk` also runs the secret scan, `ci-gate`
+  is kept only for a release, and Renovate rebases only on conflict),
   then `jj git init`. One-shot,
   not `copier update`: after this Renovate keeps every version line current
   (the repo inherits `github>hugoh/renovate-config`). Tool versions in the
@@ -110,7 +112,8 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   instead of having the merge gate cleared; `--clear-stale-checks` drops
   them for a repo that genuinely retired its CI. A private repo on a plan
   without classic branch-protection access instead gets an equivalent branch
-  **ruleset** (rulesets work on Free for private repos): required checks pinned
+  **ruleset** where the plan allows one (Free does not for private repos: the
+  API returns 403, and the repo is reported as plan-gated): required checks pinned
   to the Actions app, PR required, no force-push, no deletion, with the account
   owner (repo-admin role) as a bypass actor so direct pushes to the default
   branch still work — the deliberate difference from the public repos, whose

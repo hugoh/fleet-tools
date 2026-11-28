@@ -1,4 +1,5 @@
 import argparse
+import json
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,7 @@ def _args(path: Path, **overrides: object) -> argparse.Namespace:
         "alls_green_ref": "feed123 # v1.9.9",
         "pages": False,
         "action": False,
+        "private": False,
         "rerun_transient": False,
         "tests": "none",
         "shell": False,
@@ -411,6 +413,47 @@ async def test_release_is_never_a_standalone_workflow(tmp_path: Path) -> None:
     assert "release.yml" not in workflows
     assert "hk.yml" not in workflows
     assert {"ci.yml", "semantic-pr.yml"} <= workflows
+
+
+async def test_private_renovate_extends_the_private_preset(tmp_path: Path) -> None:
+    target = tmp_path / "widget"
+    await _run(target, private=True)
+    extends = json.loads((target / ".renovaterc.json").read_text())["extends"]
+    assert extends == [
+        "github>hugoh/renovate-config",
+        "github>hugoh/renovate-config//presets/private",
+    ]
+
+
+async def test_private_ci_is_one_job_that_also_scans(tmp_path: Path) -> None:
+    target = tmp_path / "widget"
+    await _run(target, private=True)
+    jobs = _ci(target)["jobs"]
+    assert list(jobs) == ["hk"]
+    assert jobs["hk"]["with"] == {"secret-scan": True}
+
+
+async def test_private_release_keeps_the_gate(tmp_path: Path) -> None:
+    target = tmp_path / "widget"
+    await _run(target, private=True, release=True)
+    jobs = _ci(target)["jobs"]
+    assert list(jobs) == ["hk", "ci-gate", "release"]
+
+
+async def test_private_keeps_a_scheduled_full_history_scan(tmp_path: Path) -> None:
+    yaml = pytest.importorskip("yaml")
+    target = tmp_path / "widget"
+    await _run(target, private=True)
+    scan = yaml.safe_load((target / ".github/workflows/secret-scan.yml").read_text())
+    # YAML 1.1 reads the `on` key as True
+    assert list(scan[True]) == ["schedule", "workflow_dispatch"]
+
+
+async def test_public_scaffold_has_no_secret_scan_caller(tmp_path: Path) -> None:
+    target = tmp_path / "widget"
+    await _run(target)
+    assert not (target / ".github/workflows/secret-scan.yml").exists()
+    assert "with" not in _ci(target)["jobs"]["hk"]
 
 
 def test_rerun_transient_watches_only_workflows_the_scaffold_writes() -> None:
