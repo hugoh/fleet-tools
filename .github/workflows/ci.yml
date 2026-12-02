@@ -59,7 +59,7 @@ jobs:
 
       - id: bump
         if: inputs.tag == ''
-        uses: hugoh/cog-bump@934fdc8c1346ff5b3efe52ed63e14c1a4b3825e3 # v0.3.4
+        uses: hugoh/cog-bump@d0d9bd021a6da60260907bca3e3d22fe56f301e3 # v0.3.7
         with:
           config: cog.toml
 
