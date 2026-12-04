@@ -126,7 +126,7 @@ def _is_retryable(response: httpx2.Response) -> bool:
     return response.status_code in RETRY_STATUSES or _is_secondary_rate_limit(response)
 
 
-def _should_retry(exc: Exception) -> bool | float:
+def _should_retry(exc: BaseException) -> bool | float:
     """stamina backoff hook. A `Retry-After` header (GitHub sends one on
     secondary rate limits) sets the exact wait; a secondary rate limit
     without one waits SECONDARY_RATE_LIMIT_WAIT; otherwise transport errors
@@ -161,7 +161,7 @@ class _GraphQLInvalidBody(Exception):
     """
 
 
-def _should_retry_graphql(exc: Exception) -> bool | float:
+def _should_retry_graphql(exc: BaseException) -> bool | float:
     if isinstance(exc, _GraphQLRateLimited):
         return SECONDARY_RATE_LIMIT_WAIT
     if isinstance(exc, _GraphQLInvalidBody):
