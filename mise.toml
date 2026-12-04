@@ -15,7 +15,6 @@ tombi = "1.11.3"
 biome = "2.6.8"
 ruff = "0.17.6"
 ty = "0.0.107"
-sops = "3.13.3"
 "pipx:twine" = "7.0.0"
 
 [tasks.test]
