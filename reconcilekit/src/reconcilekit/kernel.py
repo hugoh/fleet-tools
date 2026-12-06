@@ -10,9 +10,13 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from rich.progress import MofNCompleteColumn, Progress
-
-from .render import console, print_status, progress_bar, progress_description
+from .render import (
+    console,
+    fixed_width_columns,
+    print_status,
+    progress_bar,
+    progress_description,
+)
 from .status import QUIET_STATUSES, Status
 
 DEFAULT_JOBS = 6
@@ -122,9 +126,7 @@ async def run_parallel[Target: HasName, R: ResultLike](
     active: set[str] = set()
     sem = asyncio.Semaphore(jobs)
 
-    with progress_bar(
-        *Progress.get_default_columns(), MofNCompleteColumn()
-    ) as progress:
+    with progress_bar(*fixed_width_columns()) as progress:
         task = progress.add_task(progress_description(active), total=len(targets))
 
         async def call(target: Target) -> None:

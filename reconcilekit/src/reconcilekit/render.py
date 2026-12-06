@@ -8,7 +8,8 @@ from collections.abc import Collection
 from typing import Any
 
 from rich.console import Console
-from rich.progress import Progress, ProgressColumn
+from rich.progress import MofNCompleteColumn, Progress, ProgressColumn, Task
+from rich.text import Text
 
 from .status import Status
 
@@ -21,6 +22,35 @@ _STATUS_DISPLAY: dict[Status, tuple[str, str]] = {
     Status.LIMITED_UNCHANGED: ("•", "yellow"),
     Status.FAILED: ("✗", "red"),
 }
+
+
+DESCRIPTION_SHARE = 3
+MIN_DESCRIPTION_WIDTH = 20
+
+
+class _FixedWidthDescription(ProgressColumn):
+    """Task description clipped or padded to a share of the console width,
+    re-read on every render so the bar stays put across labels and resizes.
+    """
+
+    def __init__(self, console: Console) -> None:
+        super().__init__()
+        self._console = console
+
+    def render(self, task: Task) -> Text:
+        width = max(MIN_DESCRIPTION_WIDTH, self._console.width // DESCRIPTION_SHARE)
+        text = Text.from_markup(task.description, style="progress.description")
+        text.truncate(width, overflow="ellipsis", pad=True)
+        return text
+
+
+def fixed_width_columns(console: Console = console) -> list[ProgressColumn]:
+    """Default progress columns with a fixed-width description."""
+    return [
+        _FixedWidthDescription(console),
+        *Progress.get_default_columns()[1:],
+        MofNCompleteColumn(),
+    ]
 
 
 def progress_bar(
