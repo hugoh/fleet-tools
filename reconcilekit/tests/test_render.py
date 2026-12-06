@@ -1,8 +1,14 @@
 import io
 
 import pytest
-from reconcilekit.render import _STATUS_DISPLAY, progress_description
+from reconcilekit.render import (
+    _STATUS_DISPLAY,
+    fixed_width_columns,
+    progress_description,
+)
 from rich.console import Console
+from rich.progress import Task, TaskID
+from rich.text import Text
 
 from reconcilekit import Status, print_status, progress_bar, result_line
 
@@ -73,3 +79,33 @@ def test_progress_bar_prints_nothing_when_disabled():
         bar.advance(task)
         bar.advance(task)
     assert output.getvalue() == ""
+
+
+def _bar_start_column(description: str, width: int = 120) -> int:
+    console = Console(file=io.StringIO(), force_terminal=True, width=width)
+    with progress_bar(*fixed_width_columns(console), console=console) as bar:
+        bar.add_task(description, total=4)
+        first_line = "".join(
+            segment.text for segment in console.render(bar.get_renderable())
+        ).splitlines()[0]
+    return min(first_line.index(char) for char in "━╺╸" if char in first_line)
+
+
+def test_fixed_width_columns_keep_bar_position_across_description_lengths():
+    short = _bar_start_column("Processing a")
+    long = _bar_start_column("Processing repo-a, repo-b, repo-c +12 more")
+    assert short == long
+
+
+def test_description_width_scales_with_terminal_width():
+    narrow = _bar_start_column("Processing a", width=80)
+    wide = _bar_start_column("Processing a", width=200)
+    assert wide > narrow
+
+
+def test_description_width_has_a_floor_on_tiny_terminals():
+    column = fixed_width_columns(Console(file=io.StringIO(), width=30))[0]
+    task = Task(TaskID(0), "x", 1, 0, _get_time=lambda: 0.0)
+    rendered = column.render(task)
+    assert isinstance(rendered, Text)
+    assert len(rendered) == 20
