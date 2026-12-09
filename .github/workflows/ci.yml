@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   hk:
-    uses: hugoh/gh-workflows/.github/workflows/hk.yml@7ee65724fff02bdd5be29944405ec80b8bd884f8 # v1.42.0
+    uses: hugoh/gh-workflows/.github/workflows/hk.yml@ceb93b2ed38d0534d90ed8c37d7b3cb5bee2493a # v1.43.0
     with:
       secret-scan: true
     permissions:
