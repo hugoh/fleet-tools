@@ -18,17 +18,14 @@ def _args(path: Path, **overrides: object) -> argparse.Namespace:
         "pages": False,
         "action": False,
         "private": False,
-        "rerun_transient": False,
         "tests": "none",
         "shell": False,
         "apt_packages": None,
         "pre_hk": None,
         "default_branch": "main",
         "gh_workflows_ref": "deadbeef1234 # v1.99.0",
-        "rerun_transient_ref": "cafef00d # v0.9.9",
         "pages_dir": "site",
         "pages_build_cmd": "mise run pages-build",
-        "watch_workflows": "[ci]",
         "force": None,
         "no_pin": True,
         "dry_run": False,
@@ -91,7 +88,6 @@ async def test_no_template_markers_leak(tmp_path: Path) -> None:
         pypi=True,
         pages=True,
         action=True,
-        rerun_transient=True,
         tests="python",
         shell=True,
     )
@@ -257,7 +253,7 @@ async def test_default_branch_flows_into_workflows(tmp_path: Path) -> None:
 async def test_rendered_workflows_are_valid_yaml(tmp_path: Path) -> None:
     yaml = pytest.importorskip("yaml")
     target = tmp_path / "widget"
-    await _run(target, pypi=True, pages=True, rerun_transient=True)
+    await _run(target, pypi=True, pages=True)
     for wf in (target / ".github/workflows").glob("*.yml"):
         yaml.safe_load(wf.read_text())
 
@@ -274,7 +270,6 @@ def test_scaffolded_repo_passes_jactionlint(tmp_path: Path) -> None:
             release=True,
             pypi=True,
             pages=True,
-            rerun_transient=True,
             action=True,
         )
     )
@@ -454,9 +449,3 @@ async def test_public_scaffold_has_no_secret_scan_caller(tmp_path: Path) -> None
     await _run(target)
     assert not (target / ".github/workflows/secret-scan.yml").exists()
     assert "with" not in _ci(target)["jobs"]["hk"]
-
-
-def test_rerun_transient_watches_only_workflows_the_scaffold_writes() -> None:
-    parser = argparse.ArgumentParser()
-    scaffold.add_arguments(parser)
-    assert parser.parse_args(["widget"]).watch_workflows == "[ci]"

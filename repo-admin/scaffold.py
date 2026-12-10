@@ -11,11 +11,10 @@ Idempotent: an existing directory is fine, existing files are left alone
 
 Usage:
   repo_admin.py repo scaffold PATH [--name N] [--release] [--pypi] [--pages] [--action]
-      [--rerun-transient] [--tests {none,python}] [--shell]
+      [--tests {none,python}] [--shell]
       [--apt-packages "pkg ..."] [--pre-hk CMD] [--default-branch B]
       [--gh-workflows-ref REF] [--pypi-publish-ref REF]
-      [--rerun-transient-ref REF] [--alls-green-ref REF] [--pages-dir DIR]
-      [--pages-build-cmd CMD] [--watch-workflows "[ci]"]
+      [--alls-green-ref REF] [--pages-dir DIR] [--pages-build-cmd CMD]
       [--force] [--no-pin] [--dry-run]
 """
 
@@ -95,7 +94,6 @@ OVERLAYS: tuple[tuple[str, str], ...] = (
     ("release", "release"),
     ("pages", "pages"),
     ("action", "action"),
-    ("rerun-transient", "rerun_transient"),
     ("private", "private"),
 )
 
@@ -194,11 +192,6 @@ def _context(args: argparse.Namespace, name: str) -> dict[str, object]:
             if args.pypi
             else ""
         ),
-        "rerun_transient_ref": (
-            _resolve_ref("hugoh/rerun-transient-failures", args.rerun_transient_ref)
-            if args.rerun_transient
-            else ""
-        ),
         "hk_groups": hk_groups,
         "tests": args.tests,
         "action": bool(args.action),
@@ -206,7 +199,6 @@ def _context(args: argparse.Namespace, name: str) -> dict[str, object]:
         "pre_hk": args.pre_hk or "",
         "pages_dir": args.pages_dir,
         "pages_build_cmd": args.pages_build_cmd,
-        "watch_workflows": args.watch_workflows,
         "hk_version": hk_version,
         "hk_config_version": hk_config_version,
         "tools_block": tools_block,
@@ -366,12 +358,6 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         help="add action.yml stub + major-tag move in release.yml",
     )
     p.add_argument(
-        "--rerun-transient",
-        action="store_true",
-        dest="rerun_transient",
-        help="add the rerun-transient-failures workflow",
-    )
-    p.add_argument(
         "--tests",
         choices=("none", "python"),
         default="none",
@@ -389,10 +375,6 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         "--gh-workflows-ref",
         help="pin for hugoh/gh-workflows (default: latest release)",
     )
-    p.add_argument(
-        "--rerun-transient-ref",
-        help="pin for hugoh/rerun-transient-failures (default: latest release)",
-    )
     p.add_argument("--pages-dir", default="site", help="dir to publish (with --pages)")
     p.add_argument(
         "--pages-build-cmd",
@@ -402,11 +384,6 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--alls-green-ref",
         help="re-actors/alls-green ref for the ci-gate job (default: latest release)",
-    )
-    p.add_argument(
-        "--watch-workflows",
-        default="[ci]",
-        help="workflow_run watch list (with --rerun-transient)",
     )
     p.add_argument(
         "--force",

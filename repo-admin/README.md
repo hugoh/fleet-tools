@@ -37,7 +37,7 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   files from [`templates/`](templates/): the shared dev-tooling
   (`hk.pkl`, `mise.toml`, `.renovaterc.json`, editor/lint config, `LICENSE`)
   plus the workflow callers the feature flags ask for (`--release`,
-  `--pypi`, `--pages`, `--action`, `--rerun-transient`; `ci.yml` holds `hk`,
+  `--pypi`, `--pages`, `--action`; `ci.yml` holds `hk`,
   the `ci-gate` job and, with `--release`, the release jobs that wait on it;
   `--private` saves Actions minutes: `hk` also runs the secret scan, `ci-gate`
   is kept only for a release, and Renovate rebases only on conflict),
