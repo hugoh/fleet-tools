@@ -28,7 +28,6 @@ Run from `fleet-tools/`:
 | File | Purpose | Notes |
 |---|---|---|
 | `.github/workflows/ci.yml` | lint / conventional-commit check, the `ci-gate` job and (with `--release`) tag + GitHub release | `hk` is a thin caller of `hugoh/gh-workflows/.github/workflows/hk.yml` (inputs: `pre-hk`, `apt-packages`, `fetch-depth`); `ci-gate` aggregates every job that must pass with [`re-actors/alls-green`](https://github.com/re-actors/alls-green); `release` is a thin caller of `hugoh/gh-workflows/.github/workflows/release.yml` (`hugoh/cog-bump` + `gh release create`) that `needs: ci-gate`; with `--pypi`, also a `publish-pypi` job (trusted publishing, see below); **omit the release job** if the repo isn't released |
-| `.github/workflows/rerun-transient-failures.yml` | retry transient CI failures | optional; `workflow_run` trigger → [`hugoh/rerun-transient-failures`](https://github.com/hugoh/rerun-transient-failures) |
 | `.renovaterc.json` | dependency updates | `{"extends": ["github>hugoh/renovate-config"]}` — nothing else unless the repo needs an override |
 | `hk.pkl` | lint ruleset | `amends "package://github.com/hugoh/hk-config/..."` |
 | `mise.toml` | toolchain | repo-specific tools; `hk` line is Renovate-managed via hk-config's preset |
@@ -134,7 +133,7 @@ only with `--release`, Renovate rebases only on conflict), `--release`,
 `--pypi` (implies `--release`; PyPI publish job +
 `package-check`), `--pypi-publish-ref`, `--alls-green-ref`, `--pages`, `--action`
 (Marketplace/action repo — adds `action.yml` + major-tag move),
-`--rerun-transient`, `--tests {none,python}`, `--shell`, `--apt-packages`,
+`--tests {none,python}`, `--shell`, `--apt-packages`,
 `--pre-hk`, `--default-branch`. `--dry-run` to preview. Templates live in
 [`../repo-admin/templates/`](../repo-admin/templates/).
 

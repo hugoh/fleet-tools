@@ -10,7 +10,6 @@ base/               always rendered
 release/            --release
 pages/              --pages
 action/             --action
-rerun-transient/    --rerun-transient
 ```
 
 Within an overlay:
