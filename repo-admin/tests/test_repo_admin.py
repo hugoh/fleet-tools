@@ -2602,7 +2602,7 @@ async def test_rtd_status_reports_domain_config_and_homepage(monkeypatch, capsys
     assert RTD_DOMAIN in out
     assert "serving" in out
     assert "missing" in out
-    assert "pypi.org" in out
+    assert "project/jmapvault/" in out
 
 
 async def test_cmd_sync_includes_rtd_sync_for_mapped_repos_only(monkeypatch):
