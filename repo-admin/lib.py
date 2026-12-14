@@ -167,7 +167,6 @@ def _config_dir() -> Path:
 
 CONFIG_DIR = _config_dir()
 PAGES_DOMAINS_FILE = CONFIG_DIR / "pages-domains.yaml"
-RTD_DOMAINS_FILE = CONFIG_DIR / "rtd-domains.yaml"
 BRANCH_PROTECTION_EXCLUDE_FILE = CONFIG_DIR / "branch-protection-exclude.yaml"
 REQUIRED_CHECK_IGNORE_FILE = CONFIG_DIR / "required-check-ignore.yaml"
 FORKS_INCLUDE_FILE = CONFIG_DIR / "forks-include.yaml"
@@ -248,13 +247,6 @@ def default_pages_domains() -> dict[str, str]:
     OpenTofu config that generates the matching DNS records.
     """
     return _load_yaml(PAGES_DOMAINS_FILE) or {}
-
-
-def default_rtd_domains() -> dict[str, str]:
-    """Repo -> Read the Docs custom domain mapping, read from
-    rtd-domains.yaml, also consumed by the OpenTofu DNS config.
-    """
-    return _load_yaml(RTD_DOMAINS_FILE) or {}
 
 
 FEATURE_KEYS = ("issues", "wiki", "projects", "discussions")

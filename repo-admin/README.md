@@ -188,16 +188,6 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   Pages enabled but missing from `config/pages-domains.yaml` (the same set
   `pages status` flags) and suggests entries for those.
 
-- **`rtd sync [--dry-run]`** — for repos in `config/rtd-domains.yaml` (repo →
-  Read the Docs custom domain, also read by the OpenTofu DNS config), points
-  the homepage URL at `https://<domain>`, only once that address serves.
-  Importing the project and adding the domain in Read the Docs are manual:
-  its API has no endpoint for domains. A repo can't be in both this file and
-  `config/pages-domains.yaml`.
-
-- **`rtd status`** — read-only: for each mapped repo, whether the domain
-  serves, whether `.readthedocs.yaml` exists, and the homepage URL.
-
 - **`secrets sync [--dry-run] [--secret name1,name2]`** — pushes GitHub
   Actions secrets to each target repo via GitHub's REST API, encrypting each
   value in-process with PyNaCl for the target repo's public key — the

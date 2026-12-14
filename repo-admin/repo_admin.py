@@ -20,7 +20,7 @@ Usage: repo_admin.py <resource> <verb> [repo ...] [--dry-run] [--verbose] [--ski
   watch    sync                 subscribe to every repo so GitHub emails new
                                  issues and PRs
   security sync                 enable free, native GitHub security features
-  sync                          run merge/features/protection/security/pages/rtd
+  sync                          run merge/features/protection/security/pages
                                  sync, in that order
   pages    status               list repos with GitHub Pages enabled and
                                  their custom domain, flagging ones missing
@@ -36,11 +36,6 @@ Usage: repo_admin.py <resource> <verb> [repo ...] [--dry-run] [--verbose] [--ski
                                  stdout for a base domain, for the given
                                  repos or, if none given, repos `pages
                                  status` would flag as unmapped
-  rtd      status               for repos in config/rtd-domains.yaml, whether
-                                 the domain serves, .readthedocs.yaml exists
-                                 and what the homepage URL is
-  rtd      sync                 point their homepage URL at the Read the Docs
-                                 domain, once it serves
   secrets  sync                 push GitHub Actions secrets to each target
                                  repo -- name, targets and values all from
                                  sops-encrypted config/secrets.enc.yaml
@@ -82,7 +77,6 @@ from getpass import getpass
 
 import activity
 import audit
-import httpx2
 import lib
 import protection
 import scaffold
@@ -1027,20 +1021,7 @@ def make_pages_domain_worker(
     return worker
 
 
-def _mapped_to_both_hosts() -> bool:
-    both = set(lib.default_pages_domains()) & set(lib.default_rtd_domains())
-    if both:
-        print(
-            "error: mapped in both config/pages-domains.yaml and "
-            f"config/rtd-domains.yaml: {', '.join(sorted(both))}",
-            file=sys.stderr,
-        )
-    return bool(both)
-
-
 async def cmd_pages_sync(args: argparse.Namespace) -> int:
-    if _mapped_to_both_hosts():
-        return 1
     domains = lib.default_pages_domains()
     only = set(args.repos)
     if only:
@@ -1066,113 +1047,6 @@ async def cmd_pages_sync(args: argparse.Namespace) -> int:
         verbose=args.verbose,
         dry_run=args.dry_run,
     )
-    return 0
-
-
-# ---------------------------------------------------------------------------
-# rtd sync / status
-#
-# Read the Docs projects are imported, and their custom domains added, by hand:
-# its API has no endpoint for domains. What is left to automate is pointing the
-# repo's homepage at the domain from config/rtd-domains.yaml.
-# ---------------------------------------------------------------------------
-
-
-async def url_serves(url: str) -> bool:
-    try:
-        async with httpx2.AsyncClient(follow_redirects=True, timeout=10) as client:
-            response = await client.get(url)
-    except httpx2.HTTPError:
-        return False
-    return response.is_success
-
-
-def _homepage_is(repo: Repo, url: str) -> bool:
-    return (repo.homepage or "").rstrip("/") == url
-
-
-def make_rtd_sync_worker(owner: str, dry_run: bool, domains: dict[str, str]):
-    async def worker(repo: Repo) -> RepoResult:
-        url = f"https://{domains[repo.name]}"
-
-        def result(detail: str, status: Status) -> RepoResult:
-            return RepoResult(repo, result_line(repo.name, detail, status), status)
-
-        if _homepage_is(repo, url):
-            return result(f"homepage={url}", Status.UNCHANGED)
-        if not await url_serves(url):
-            return result(f"{url} not serving; homepage left alone", Status.LIMITED)
-        if dry_run:
-            return result(f"would set homepage -> {url}", Status.OK)
-        await api_json("PATCH", f"/repos/{owner}/{repo.name}", json={"homepage": url})
-        return result(f"homepage -> {url}", Status.OK)
-
-    return worker
-
-
-async def _list_rtd_repos(
-    args: argparse.Namespace, domains: dict[str, str]
-) -> list[Repo] | None:
-    unknown = set(args.repos) - set(domains)
-    if unknown:
-        print(
-            f"error: not in config/rtd-domains.yaml: {', '.join(sorted(unknown))}",
-            file=sys.stderr,
-        )
-        return None
-    only = set(args.repos) or set(domains)
-    return await list_repos(await default_owner(), only=only, skip=as_set(args.skip))
-
-
-async def cmd_rtd_sync(args: argparse.Namespace) -> int:
-    if _mapped_to_both_hosts():
-        return 1
-    domains = lib.default_rtd_domains()
-    if not domains and not args.repos:
-        return 0
-    repos = await _list_rtd_repos(args, domains)
-    if repos is None:
-        return 1
-    await run_parallel(
-        repos,
-        make_rtd_sync_worker(await default_owner(), args.dry_run, domains),
-        verbose=args.verbose,
-        dry_run=args.dry_run,
-    )
-    return 0
-
-
-async def cmd_rtd_status(args: argparse.Namespace) -> int:
-    domains = lib.default_rtd_domains()
-    if not domains and not args.repos:
-        return 0
-    repos = await _list_rtd_repos(args, domains)
-    if repos is None:
-        return 1
-    owner = await default_owner()
-
-    table = Table()
-    table.add_column("NAME")
-    table.add_column("DOMAIN", overflow="fold")
-    table.add_column("HTTPS")
-    table.add_column(".readthedocs.yaml")
-    table.add_column("HOMEPAGE", overflow="fold")
-    for repo in sorted(repos, key=lambda r: r.name):
-        domain = domains[repo.name]
-        serves, config = await asyncio.gather(
-            url_serves(f"https://{domain}"),
-            api_raw("GET", f"/repos/{owner}/{repo.name}/contents/.readthedocs.yaml"),
-        )
-        if not config.is_success and config.status_code != 404:
-            raise GhError(error_message(config), status_code=config.status_code)
-        table.add_row(
-            repo.name,
-            domain,
-            "serving" if serves else "not serving",
-            "present" if config.is_success else "missing",
-            repo.homepage or "(none)",
-        )
-    lib.console.print(table)
     return 0
 
 
@@ -1804,7 +1678,7 @@ async def cmd_config_bootstrap(args: argparse.Namespace) -> int:
 
 
 async def cmd_sync(args: argparse.Namespace) -> int:
-    """Runs merge, protection, security, pages, then rtd sync in that order
+    """Runs merge, protection, security, then pages sync in that order
     (matching the README's ordering -- merge sync's PR-branch auto-update
     makes protection sync's auto-merge-friendly baseline behave as
     intended). merge sync's squash-title step is split out to run right
@@ -1821,7 +1695,6 @@ async def cmd_sync(args: argparse.Namespace) -> int:
         ("squash title sync", _squash_title_sync),
         ("security sync", cmd_security_sync),
         ("pages sync", _cmd_pages_sync_mapped_only),
-        ("rtd sync", _cmd_rtd_sync_mapped_only),
     ):
         print(f"== {name} ==")
         try:
@@ -1847,15 +1720,6 @@ async def _cmd_pages_sync_mapped_only(args: argparse.Namespace) -> int:
     if not mapped:
         return 0
     return await cmd_pages_sync(argparse.Namespace(**{**vars(args), "repos": mapped}))
-
-
-async def _cmd_rtd_sync_mapped_only(args: argparse.Namespace) -> int:
-    if not args.repos:
-        return await cmd_rtd_sync(args)
-    mapped = [r for r in args.repos if r in lib.default_rtd_domains()]
-    if not mapped:
-        return 0
-    return await cmd_rtd_sync(argparse.Namespace(**{**vars(args), "repos": mapped}))
 
 
 # ---------------------------------------------------------------------------
@@ -1968,10 +1832,6 @@ def build_parser() -> argparse.ArgumentParser:
         "-d", "--domain", required=True, help="base domain, e.g. larve.net"
     )
     pages_config_parser.set_defaults(func=cmd_pages_config)
-
-    rtd = resource_verbs("rtd")
-    rtd.add_parser("status", parents=[repo_scope]).set_defaults(func=cmd_rtd_status)
-    rtd.add_parser("sync", parents=[mutating]).set_defaults(func=cmd_rtd_sync)
 
     secrets = resource_verbs("secrets")
     secrets_sync_parser = secrets.add_parser("sync", parents=[mutating])
