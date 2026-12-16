@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   hk:
-    uses: hugoh/gh-workflows/.github/workflows/hk.yml@ceb93b2ed38d0534d90ed8c37d7b3cb5bee2493a # v1.43.0
+    uses: hugoh/gh-workflows/.github/workflows/hk.yml@b6de28b251bf293079c8ca2da5937070fd4e5dd7 # v1.44.0
     with:
       secret-scan: true
     permissions:
@@ -59,7 +59,7 @@ jobs:
 
       - id: bump
         if: inputs.tag == ''
-        uses: hugoh/cog-bump@d0d9bd021a6da60260907bca3e3d22fe56f301e3 # v0.3.7
+        uses: hugoh/cog-bump@b182bdc3fbea780a0fbe835027fa59afb04893dd # v0.4.0
         with:
           config: cog.toml
 
