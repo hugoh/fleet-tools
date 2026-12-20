@@ -158,7 +158,11 @@ async def test_publish_job_has_only_the_oidc_permission(tmp_path: Path) -> None:
     await _run(target, pypi=True)
     workflow = yaml.safe_load((target / ".github/workflows/ci.yml").read_text())
     assert workflow["permissions"] == {}
-    assert workflow["jobs"]["release"]["permissions"] == {"contents": "write"}
+    assert workflow["jobs"]["release"]["permissions"] == {
+        "contents": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
     assert workflow["jobs"]["publish-pypi"]["permissions"] == {"id-token": "write"}
 
 

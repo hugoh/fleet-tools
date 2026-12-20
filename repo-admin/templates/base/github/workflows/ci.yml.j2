@@ -58,6 +58,8 @@ jobs:
     uses: hugoh/gh-workflows/.github/workflows/release.yml@<< gh_workflows_ref >>
     permissions:
       contents: write
+      id-token: write
+      attestations: write
 <% if action %>
     with:
       major-tag: true
