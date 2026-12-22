@@ -40,7 +40,7 @@ TEMPLATES = Path(__file__).resolve().parent / "templates"
 BASE_TOOLS = (
     "hk",
     "uv",
-    "jactionlint",
+    "arbitre",
     "pinact",
     "ghalint",
     "gitleaks",
