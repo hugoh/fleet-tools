@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 
+import release_bypass
 import yaml
 from audit import RepoAudit, audit_workflows, red_workflows
 from lib import (
@@ -1228,6 +1229,29 @@ async def audit_repo(owner: str, repo: Repo, required: list[str]) -> RepoAudit:
     return report
 
 
+async def _reconcile_release(
+    owner: str, plan: _Plan, app_id: int, *, dry_run: bool
+) -> RepoResult:
+    repo = plan.repo
+    if not plan.contexts:
+        detail = "release bypass: no required checks known, left as is"
+        return _attention_result(repo, detail)
+    writes = await release_bypass.stale_rulesets(owner, repo, plan.contexts, app_id)
+    drop_classic = plan.target.classic is not None
+    if not writes and not drop_classic:
+        status = Status.UNCHANGED
+        detail = f"release rulesets: {len(plan.contexts)} required checks"
+    else:
+        status = Status.OK
+        if not dry_run:
+            await release_bypass.apply(owner, repo, writes, drop_classic=drop_classic)
+        verb = "would update" if dry_run else "updated"
+        detail = f"{verb} release rulesets"
+        if drop_classic:
+            detail += ", replacing classic protection"
+    return RepoResult(repo, result_line(repo.name, detail, status), status)
+
+
 def make_branch_protection_worker(
     owner: str,
     dry_run: bool,
@@ -1236,6 +1260,7 @@ def make_branch_protection_worker(
     audit: dict[str, RepoAudit] | None = None,
     ignored_checks: dict[str, set[str]] | None = None,
     verbose: bool = False,
+    release_apps: dict[str, int] | None = None,
 ):
     async def worker(repo: Repo) -> RepoResult:
         async def fetch() -> _Plan:
@@ -1258,6 +1283,13 @@ def make_branch_protection_worker(
 
         async def apply_result(plan: _Plan) -> RepoResult:
             return plan.final or await _apply_plan(owner, plan)
+
+        app_id = (release_apps or {}).get(repo.name)
+        if app_id is not None:
+            plan = await fetch()
+            if plan.final:
+                return plan.final
+            return await _reconcile_release(owner, plan, app_id, dry_run=dry_run)
 
         return await run_reconcile(
             dry_run=dry_run,
