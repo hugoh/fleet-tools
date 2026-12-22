@@ -1,9 +1,9 @@
 [tool.ruff]
 target-version = "py312"
 
-[tool.uv.workspace]
-members = ["repo-admin", "reconcilekit", "asyncgh", "repokit"]
-
 [tool.uv]
 # Skip versions published in the last 7 days, indirect dependencies included.
 exclude-newer = "7 days"
+
+[tool.uv.workspace]
+members = ["repo-admin", "reconcilekit", "asyncgh", "repokit"]
