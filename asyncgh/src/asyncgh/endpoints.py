@@ -84,17 +84,25 @@ def encrypt_secret_value(public_key_b64: str, value: str) -> str:
     return base64.b64encode(encrypted).decode("utf-8")
 
 
+def _secrets_path(owner: str, repo_name: str, environment: str | None) -> str:
+    scope = f"environments/{environment}" if environment else "actions"
+    return f"/repos/{owner}/{repo_name}/{scope}/secrets"
+
+
 async def get_repo_public_key(
-    owner: str, repo_name: str, *, client: GitHubClient | None = None
+    owner: str,
+    repo_name: str,
+    *,
+    environment: str | None = None,
+    client: GitHubClient | None = None,
 ) -> dict:
     """Fetches a repo's Actions-secrets public key (`{"key", "key_id"}`) --
     split out of set_repo_secret so a caller setting several secrets on the
     same repo can fetch it once and pass it to each call via `public_key=`.
     """
     client = client or _get_default_client()
-    return await client.api_json(
-        "GET", f"/repos/{owner}/{repo_name}/actions/secrets/public-key"
-    )
+    path = _secrets_path(owner, repo_name, environment)
+    return await client.api_json("GET", f"{path}/public-key")
 
 
 async def set_repo_secret(
@@ -104,6 +112,7 @@ async def set_repo_secret(
     value: str,
     *,
     public_key: dict | None = None,
+    environment: str | None = None,
     client: GitHubClient | None = None,
 ) -> None:
     """Sets one repo's Actions secret via GitHub's REST API: encrypts
@@ -115,11 +124,13 @@ async def set_repo_secret(
     before the request body is built.
     """
     client = client or _get_default_client()
-    key_data = public_key or await get_repo_public_key(owner, repo_name, client=client)
+    key_data = public_key or await get_repo_public_key(
+        owner, repo_name, environment=environment, client=client
+    )
     encrypted_value = encrypt_secret_value(key_data["key"], value)
     await client.api_json(
         "PUT",
-        f"/repos/{owner}/{repo_name}/actions/secrets/{secret_name}",
+        f"{_secrets_path(owner, repo_name, environment)}/{secret_name}",
         json={"encrypted_value": encrypted_value, "key_id": key_data["key_id"]},
     )
 

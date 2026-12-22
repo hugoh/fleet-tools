@@ -171,6 +171,7 @@ BRANCH_PROTECTION_EXCLUDE_FILE = CONFIG_DIR / "branch-protection-exclude.yaml"
 REQUIRED_CHECK_IGNORE_FILE = CONFIG_DIR / "required-check-ignore.yaml"
 FORKS_INCLUDE_FILE = CONFIG_DIR / "forks-include.yaml"
 RELEASE_BYPASS_FILE = CONFIG_DIR / "release-bypass.yaml"
+ENVIRONMENTS_FILE = CONFIG_DIR / "environments.yaml"
 FEATURES_FILE = CONFIG_DIR / "features.yaml"
 SECRETS_ENC_FILE = CONFIG_DIR / "secrets.enc.yaml"
 VARIABLES_FILE = CONFIG_DIR / "variables.yaml"
@@ -250,6 +251,37 @@ def default_release_apps() -> dict[str, int]:
     return {repo: raw["app_id"] for repo in raw.get("repos") or []}
 
 
+ENVIRONMENT_KEYS = ("branches", "tags", "protected_branches")
+
+
+def default_environments() -> dict[str, dict[str, dict]]:
+    """`repo -> {environment: spec}` from environments.yaml, a list of
+    `{name, repos, branches?, tags?, protected_branches?}` entries. A typo
+    would silently leave an environment open to any ref, so it is an error.
+    """
+    config: dict[str, dict[str, dict]] = {}
+    for entry in _load_yaml(ENVIRONMENTS_FILE) or []:
+        spec = {k: v for k, v in entry.items() if k not in ("name", "repos")}
+        name = entry["name"]
+        if unknown := set(spec) - set(ENVIRONMENT_KEYS):
+            raise GhError(
+                f"{ENVIRONMENTS_FILE.name}: {name}: unknown key "
+                f"{', '.join(sorted(unknown))}"
+            )
+        if spec.get("protected_branches") and len(spec) > 1:
+            raise GhError(
+                f"{ENVIRONMENTS_FILE.name}: {name}: protected_branches "
+                "excludes branches and tags"
+            )
+        for repo in entry["repos"]:
+            if name in config.setdefault(repo, {}):
+                raise GhError(
+                    f"{ENVIRONMENTS_FILE.name}: {name} listed twice for {repo}"
+                )
+            config[repo][name] = spec
+    return config
+
+
 def default_pages_domains() -> dict[str, str]:
     """Repo -> GitHub Pages custom domain mapping, read from
     pages-domains.yaml -- the single source of truth, also consumed by the
@@ -317,7 +349,10 @@ def _normalize_bindings(name: str, spec: object) -> list[dict]:
                 f"{', '.join(sorted(clash))} listed in more than one binding"
             )
         seen.update(repos)
-        bindings.append({"repos": repos, "value": (entry or {}).get("value", "")})
+        binding = {"repos": repos, "value": (entry or {}).get("value", "")}
+        if environment := (entry or {}).get("environment"):
+            binding["environment"] = environment
+        bindings.append(binding)
     return bindings
 
 

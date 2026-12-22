@@ -73,7 +73,9 @@ def _worker(
     monkeypatch.setattr(protection, "api_raw", fake_api_raw)
     monkeypatch.setattr(release_bypass, "api_raw", fake_api_raw)
     worker = protection.make_branch_protection_worker(
-        "hugoh", dry_run, release_apps={"repo": APP_ID}
+        "hugoh",
+        dry_run,
+        release_apps={"repo": APP_ID},
     )
     return worker, writes
 
