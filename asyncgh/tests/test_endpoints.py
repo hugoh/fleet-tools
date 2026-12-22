@@ -1,5 +1,6 @@
 import base64
 import json
+from typing import cast
 
 import httpx
 import pytest
@@ -9,7 +10,9 @@ from nacl import encoding, public
 from asyncgh import (
     API_BASE,
     GhError,
+    GitHubClient,
     encrypt_secret_value,
+    endpoints,
     fetch_repos,
     get_repo_public_key,
     public_repos,
@@ -246,3 +249,26 @@ async def test_set_repo_variable_raises_on_a_non_404_error(httpx2_mock: respx.Ro
 
     with pytest.raises(GhError):
         await set_repo_variable("hugoh", "repo", "NAME", "the-value")
+
+
+async def test_set_repo_secret_targets_an_environment(monkeypatch):
+    paths = []
+
+    class Client:
+        async def api_json(self, method, path, **kwargs):
+            paths.append((method, path))
+            return {"key": "k", "key_id": "1"}
+
+    monkeypatch.setattr(endpoints, "encrypt_secret_value", lambda key, value: "x")
+    await endpoints.set_repo_secret(
+        "o",
+        "r",
+        "NAME",
+        "v",
+        environment="release",
+        client=cast(GitHubClient, Client()),
+    )
+    assert paths == [
+        ("GET", "/repos/o/r/environments/release/secrets/public-key"),
+        ("PUT", "/repos/o/r/environments/release/secrets/NAME"),
+    ]

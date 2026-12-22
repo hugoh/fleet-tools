@@ -143,6 +143,13 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   protection is removed only after both exist. Removing a repo from the file
   leaves its rulesets in place.
 
+- **`environments sync [--dry-run]`** — creates the deployment environments in
+  `config/environments.yaml` and sets which refs may deploy to each. Entries are
+  `{name, repos, branches?, tags?, protected_branches?}`; with none of the last
+  three, any ref may deploy. Unlisted environments are left alone. A
+  `secrets.enc.yaml` binding with `environment:` puts a secret in one
+  (`secrets sync`).
+
 - **`security sync [--dry-run]`** — enables Dependabot vulnerability
   alerts (all repos, free) and disables Dependabot security updates (no
   Dependabot PRs), plus secret

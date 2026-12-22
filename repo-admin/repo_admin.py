@@ -15,6 +15,9 @@ Usage: repo_admin.py <resource> <verb> [repo ...] [--dry-run] [--verbose] [--ski
   features sync                 set issues/wiki/projects/discussions per
                                  config/features.yaml (fleet default plus
                                  per-repo overrides)
+  environments sync             create deployment environments and set which
+                                 refs may deploy, per
+                                 config/environments.yaml
   protection sync               apply a baseline branch-protection policy to
                                  each repo's default branch
   watch    sync                 subscribe to every repo so GitHub emails new
@@ -77,6 +80,7 @@ from getpass import getpass
 
 import activity
 import audit
+import environments
 import lib
 import protection
 import scaffold
@@ -489,6 +493,22 @@ def make_features_worker(owner: str, dry_run: bool):
 
 async def _features_sync(args: argparse.Namespace) -> int:
     return await _run_worker_sync(args, make_features_worker)
+
+
+async def cmd_environments_sync(args: argparse.Namespace) -> int:
+    config = lib.default_environments()
+    only = set(args.repos) or set(config)
+    names = (only & set(config)) - (as_set(args.skip) or set())
+    if not names:
+        return 0
+    owner = await default_owner()
+    await run_parallel(
+        await list_repos(owner, only=names),
+        environments.make_environments_worker(owner, args.dry_run, config),
+        verbose=args.verbose,
+        dry_run=args.dry_run,
+    )
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -1317,11 +1337,19 @@ def variables_sync_line(name: str, repo_name: str, *, dry_run: bool) -> str:
     return result_line(repo_name, detail, Status.OK)
 
 
-def make_secrets_sync_worker(owner: str, dry_run: bool, secret_name: str, value: str):
+def make_secrets_sync_worker(
+    owner: str,
+    dry_run: bool,
+    secret_name: str,
+    value: str,
+    environment: str | None = None,
+):
+    scope: dict = {"environment": environment} if environment else {}
+
     async def worker(repo: Repo) -> RepoResult:
         line = secrets_sync_line(secret_name, repo.name, dry_run=dry_run)
         if not dry_run:
-            await lib.set_repo_secret(owner, repo.name, secret_name, value)
+            await lib.set_repo_secret(owner, repo.name, secret_name, value, **scope)
         return RepoResult(repo, line, Status.OK)
 
     return worker
@@ -1350,9 +1378,7 @@ async def _run_name_sync(
     args: argparse.Namespace,
     *,
     names: set[str],
-    bindings_for: Callable[
-        [str, set[str], set[str] | None], list[tuple[set[str], str]]
-    ],
+    bindings_for: Callable[[str, set[str], set[str] | None], list[tuple]],
     has_value: Callable[[str, str], bool],
     missing_value_error: Callable[[str, set[str]], str],
     make_worker,
@@ -1363,12 +1389,12 @@ async def _run_name_sync(
     failed = False
     for name in sorted(names):
         bindings = bindings_for(name, only, skip)
-        if not any(repos for repos, _ in bindings):
+        if not any(binding[0] for binding in bindings):
             _echo_name_line(f"== {name} == (no matching repos, skipping)")
             continue
 
         _echo_name_line(f"== {name} ==")
-        for target_repos, value in bindings:
+        for target_repos, value, *environment in bindings:
             if not target_repos:
                 continue
             if not args.dry_run and not has_value(name, value):
@@ -1381,7 +1407,7 @@ async def _run_name_sync(
             try:
                 await run_parallel(
                     repos,
-                    make_worker(owner, args.dry_run, name, value),
+                    make_worker(owner, args.dry_run, name, value, *environment),
                     verbose=args.verbose,
                     dry_run=args.dry_run,
                 )
@@ -1413,7 +1439,11 @@ async def cmd_secrets_sync(args: argparse.Namespace) -> int:
 
     def bindings_for(name, only, skip):
         return [
-            (_scoped(binding["repos"], only, skip), binding["value"])
+            (
+                _scoped(binding["repos"], only, skip),
+                binding["value"],
+                binding.get("environment"),
+            )
             for binding in config[name]
         ]
 
@@ -1693,6 +1723,7 @@ async def cmd_sync(args: argparse.Namespace) -> int:
     for name, cmd in (
         ("merge sync", _merge_settings_sync),
         ("features sync", _features_sync),
+        ("environments sync", cmd_environments_sync),
         ("protection sync", cmd_protection_sync),
         ("squash title sync", _squash_title_sync),
         ("security sync", cmd_security_sync),
@@ -1806,6 +1837,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     resource_verbs("features").add_parser("sync", parents=[mutating]).set_defaults(
         func=_features_sync
+    )
+    resource_verbs("environments").add_parser("sync", parents=[mutating]).set_defaults(
+        func=cmd_environments_sync
     )
     resource_verbs("watch").add_parser("sync", parents=[mutating]).set_defaults(
         func=_watch_sync

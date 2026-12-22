@@ -2,6 +2,7 @@ import argparse
 import dataclasses
 
 import httpx
+import lib
 import protection
 import pytest
 import repo_admin
@@ -2460,3 +2461,17 @@ async def test_watched_repos_reads_the_users_subscriptions_in_one_listing(
 def test_watch_sync_subcommand_is_registered_in_parser():
     args = repo_admin.build_parser().parse_args(["watch", "sync", "--dry-run"])
     assert args.func == repo_admin._watch_sync
+
+
+async def test_secrets_sync_worker_passes_the_environment(monkeypatch):
+    seen = []
+
+    async def fake_set_repo_secret(owner, repo_name, name, value, **kwargs):
+        seen.append(kwargs)
+
+    monkeypatch.setattr(repo_admin.lib, "set_repo_secret", fake_set_repo_secret)
+    worker = repo_admin.make_secrets_sync_worker(
+        "hugoh", False, "NAME", "v", environment="release"
+    )
+    await worker(lib.Repo("r", "main", False, False))
+    assert seen == [{"environment": "release"}]
