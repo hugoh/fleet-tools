@@ -27,6 +27,7 @@ def _worker(
     classic=True,
     post_code=201,
     contexts=CHECKS,
+    immutable=False,
 ):
     writes = []
     stored = {i: copy.deepcopy(rs) for i, rs in enumerate(existing, start=1)}
@@ -59,6 +60,8 @@ def _worker(
             return _FakeResponseWithJson(
                 200, {"required_status_checks": {"contexts": CHECKS, "strict": True}}
             )
+        if path.endswith("/immutable-releases"):
+            return _FakeResponseWithJson(200, {"enabled": immutable})
         if path.endswith("/rulesets"):
             return _FakeResponseWithJson(
                 200, [{"id": i, "name": rs["name"]} for i, rs in stored.items()]
@@ -81,7 +84,7 @@ def _worker(
 
 
 def test_only_the_merge_gate_has_a_bypass():
-    gate, history = _desired()
+    gate, history, tags = _desired()
     assert gate["bypass_actors"] == [
         {"actor_type": "Integration", "actor_id": APP_ID, "bypass_mode": "always"}
     ]
@@ -91,24 +94,34 @@ def test_only_the_merge_gate_has_a_bypass():
     }
     assert history["bypass_actors"] == []
     assert {r["type"] for r in history["rules"]} == {"non_fast_forward", "deletion"}
+    assert tags["bypass_actors"] == []
 
 
-async def test_creates_both_rulesets_before_removing_classic(monkeypatch):
+def test_tags_can_be_created_but_not_moved_or_deleted():
+    tags = _desired()[2]
+    assert tags["target"] == "tag"
+    assert tags["conditions"]["ref_name"]["include"] == ["~ALL"]
+    assert {r["type"] for r in tags["rules"]} == {"update", "deletion"}
+
+
+async def test_creates_protection_before_removing_classic(monkeypatch):
     worker, writes = _worker(monkeypatch)
     result = await worker(REPO)
     assert result.status == Status.OK
     assert [(m, p) for m, p, _ in writes] == [
         ("POST", "rulesets"),
         ("POST", "rulesets"),
+        ("POST", "rulesets"),
+        ("PUT", "immutable-releases"),
         ("DELETE", "branches/main/protection"),
     ]
-    assert [body for _, _, body in writes[:2]] == _desired()
+    assert [body for _, _, body in writes[:3]] == _desired()
 
 
 async def test_dry_run_writes_nothing(monkeypatch):
     worker, writes = _worker(monkeypatch, dry_run=True)
     result = await worker(REPO)
-    assert "would update release rulesets" in result.line
+    assert "would update release protection" in result.line
     assert writes == []
 
 
@@ -116,7 +129,9 @@ async def test_in_sync_is_unchanged_despite_server_added_fields(monkeypatch):
     existing = _desired()
     existing[0]["rules"][0]["parameters"]["allowed_merge_methods"] = ["squash"]
     existing[0]["node_id"] = "x"
-    worker, writes = _worker(monkeypatch, existing=existing, classic=False)
+    worker, writes = _worker(
+        monkeypatch, existing=existing, classic=False, immutable=True
+    )
     result = await worker(REPO)
     assert result.status == Status.UNCHANGED
     assert writes == []
@@ -125,9 +140,17 @@ async def test_in_sync_is_unchanged_despite_server_added_fields(monkeypatch):
 async def test_repairs_a_drifted_bypass(monkeypatch):
     existing = _desired()
     existing[1]["bypass_actors"] = [{"actor_type": "RepositoryRole", "actor_id": 5}]
-    worker, writes = _worker(monkeypatch, existing=existing, classic=False)
+    worker, writes = _worker(
+        monkeypatch, existing=existing, classic=False, immutable=True
+    )
     await worker(REPO)
     assert [(m, p) for m, p, _ in writes] == [("PUT", "rulesets/2")]
+
+
+async def test_turns_on_immutable_releases(monkeypatch):
+    worker, writes = _worker(monkeypatch, existing=_desired(), classic=False)
+    await worker(REPO)
+    assert writes == [("PUT", "immutable-releases", None)]
 
 
 async def test_rejected_ruleset_keeps_classic_protection(monkeypatch):

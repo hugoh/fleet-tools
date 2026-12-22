@@ -1,6 +1,9 @@
 """Rulesets for repos that release on merge: a GitHub App pushes the version
 bump straight to the default branch, so it bypasses the merge gate. Bypass is
 per ruleset, hence history protection lives in a second one with none.
+
+What they publish is frozen too: a tag ruleset stops tags being moved or
+deleted, and immutable releases stop release assets being replaced.
 """
 
 from __future__ import annotations
@@ -11,15 +14,23 @@ Write = tuple[str, str, dict | None]
 
 GATE_NAME = "repo-admin: merge gate"
 HISTORY_NAME = "repo-admin: history"
+TAGS_NAME = "repo-admin: release tags"
 GITHUB_ACTIONS_APP_ID = 15368
 
 
-def _ruleset(name: str, rules: list[dict], bypass_actors: list[dict]) -> dict:
+def _ruleset(
+    name: str,
+    rules: list[dict],
+    bypass_actors: list[dict],
+    *,
+    target: str = "branch",
+    include: str = "~DEFAULT_BRANCH",
+) -> dict:
     return {
         "name": name,
-        "target": "branch",
+        "target": target,
         "enforcement": "active",
-        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        "conditions": {"ref_name": {"include": [include], "exclude": []}},
         "rules": rules,
         "bypass_actors": bypass_actors,
     }
@@ -52,6 +63,14 @@ def rulesets(contexts: list[str], app_id: int) -> list[dict]:
         _ruleset(
             HISTORY_NAME, [{"type": "non_fast_forward"}, {"type": "deletion"}], []
         ),
+        # Creating a tag stays open: that is how a release is cut.
+        _ruleset(
+            TAGS_NAME,
+            [{"type": "update"}, {"type": "deletion"}],
+            [],
+            target="tag",
+            include="~ALL",
+        ),
     ]
 
 
@@ -79,10 +98,21 @@ async def _get(path: str):
     return response.json()
 
 
-async def stale_rulesets(
+async def _immutable_releases_enabled(path: str) -> bool:
+    response = await api_raw("GET", path)
+    if response.status_code == 404:
+        return False
+    if not response.is_success:
+        raise GhError(error_message(response), status_code=response.status_code)
+    return bool(response.json().get("enabled"))
+
+
+async def stale_protection(
     owner: str, repo: Repo, contexts: list[str], app_id: int
 ) -> list[Write]:
-    """`(method, path, body)` for each ruleset that is missing or has drifted."""
+    """`(method, path, body)` for each ruleset that is missing or has drifted,
+    and for immutable releases if they are off.
+    """
     base = f"/repos/{owner}/{repo.name}/rulesets"
     ids = {entry["name"]: entry["id"] for entry in await _get(base)}
     writes: list[Write] = []
@@ -92,6 +122,9 @@ async def stale_rulesets(
             writes.append(("POST", base, desired))
         elif not _covers(await _get(f"{base}/{ruleset_id}"), desired):
             writes.append(("PUT", f"{base}/{ruleset_id}", desired))
+    immutable = f"/repos/{owner}/{repo.name}/immutable-releases"
+    if not await _immutable_releases_enabled(immutable):
+        writes.append(("PUT", immutable, None))
     return writes
 
 
