@@ -14,12 +14,20 @@ HISTORY_NAME = "repo-admin: history"
 GITHUB_ACTIONS_APP_ID = 15368
 
 
-def _ruleset(name: str, rules: list[dict], bypass_actors: list[dict]) -> dict:
+def ruleset(
+    name: str,
+    rules: list[dict],
+    bypass_actors: list[dict],
+    *,
+    target: str = "branch",
+    include: str = "~DEFAULT_BRANCH",
+    exclude: tuple[str, ...] = (),
+) -> dict:
     return {
         "name": name,
-        "target": "branch",
+        "target": target,
         "enforcement": "active",
-        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        "conditions": {"ref_name": {"include": [include], "exclude": list(exclude)}},
         "rules": rules,
         "bypass_actors": bypass_actors,
     }
@@ -48,10 +56,8 @@ def rulesets(contexts: list[str], app_id: int) -> list[dict]:
     }
     app = {"actor_type": "Integration", "actor_id": app_id, "bypass_mode": "always"}
     return [
-        _ruleset(GATE_NAME, [pull_request, checks], [app]),
-        _ruleset(
-            HISTORY_NAME, [{"type": "non_fast_forward"}, {"type": "deletion"}], []
-        ),
+        ruleset(GATE_NAME, [pull_request, checks], [app]),
+        ruleset(HISTORY_NAME, [{"type": "non_fast_forward"}, {"type": "deletion"}], []),
     ]
 
 
@@ -79,14 +85,12 @@ async def _get(path: str):
     return response.json()
 
 
-async def stale_rulesets(
-    owner: str, repo: Repo, contexts: list[str], app_id: int
-) -> list[Write]:
+async def stale_rulesets(owner: str, repo: Repo, wanted: list[dict]) -> list[Write]:
     """`(method, path, body)` for each ruleset that is missing or has drifted."""
     base = f"/repos/{owner}/{repo.name}/rulesets"
     ids = {entry["name"]: entry["id"] for entry in await _get(base)}
     writes: list[Write] = []
-    for desired in rulesets(contexts, app_id):
+    for desired in wanted:
         ruleset_id = ids.get(desired["name"])
         if ruleset_id is None:
             writes.append(("POST", base, desired))

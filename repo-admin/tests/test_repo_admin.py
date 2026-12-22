@@ -928,6 +928,28 @@ async def test_cmd_protection_sync_unprotects_excluded_repos_and_reports_them(
     assert "Removed protection (excluded): repo" in out
 
 
+@pytest.mark.parametrize(("is_private", "passes"), [(False, 2), (True, 1)])
+async def test_cmd_protection_sync_freezes_releases_of_public_repos_only(
+    monkeypatch, is_private, passes
+):
+    calls = []
+    repo = dataclasses.replace(REPO, is_private=is_private)
+
+    async def fake_list_repos(owner, **kwargs):
+        return [repo]
+
+    async def fake_run_parallel(repos, worker, **kwargs):
+        calls.append(repos)
+        return []
+
+    monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
+    monkeypatch.setattr(repo_admin, "run_parallel", fake_run_parallel)
+    monkeypatch.setattr(repo_admin, "default_branch_protection_exclude", set)
+    args = argparse.Namespace(repos=[], skip=None, dry_run=True, verbose=False)
+    await repo_admin.cmd_protection_sync(args)
+    assert len(calls) == passes
+
+
 # ---------------------------------------------------------------------------
 # sync (meta)
 # ---------------------------------------------------------------------------
