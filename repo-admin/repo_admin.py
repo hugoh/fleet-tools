@@ -19,7 +19,8 @@ Usage: repo_admin.py <resource> <verb> [repo ...] [--dry-run] [--verbose] [--ski
                                  refs may deploy, per
                                  config/environments.yaml
   protection sync               apply a baseline branch-protection policy to
-                                 each repo's default branch
+                                 each repo's default branch, and freeze
+                                 public repos' release tags and assets
   watch    sync                 subscribe to every repo so GitHub emails new
                                  issues and PRs
   security sync                 enable free, native GitHub security features
@@ -83,6 +84,7 @@ import audit
 import environments
 import lib
 import protection
+import release_freeze
 import scaffold
 import yaml
 from lib import (
@@ -826,6 +828,16 @@ async def cmd_protection_sync(args: argparse.Namespace) -> int:
         unprotect_results = await run_parallel(
             excluded_repos,
             protection.make_branch_unprotect_worker(owner, args.dry_run),
+            verbose=args.verbose,
+            dry_run=args.dry_run,
+        )
+
+    # A separate pass, so a repo whose branch protection needs attention still
+    # has its releases frozen. Private repos are left alone.
+    if public := [repo for repo in repos if not repo.is_private]:
+        await run_parallel(
+            public,
+            release_freeze.make_release_freeze_worker(owner, args.dry_run),
             verbose=args.verbose,
             dry_run=args.dry_run,
         )

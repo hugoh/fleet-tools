@@ -136,15 +136,20 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   only run via `workflow_call` are not audited: their caller gates them. It
   costs a few extra API calls per repo.
 
-  Repos listed in `config/release-bypass.yaml` (`app_id`, `repos`) get three
+  Public repos also have what they release frozen: the
+  `repo-admin: release tags` ruleset (no tag can be moved or deleted, no
+  bypass; new tags can still be created) and immutable releases, so the assets
+  of a release published from then on can't be replaced. Major tags (`v4`,
+  `v12`) stay movable. A workflow that attaches files must create the release
+  as a draft and publish it after the upload. To delete a bad tag, disable the
+  ruleset first. Excluding a repo later leaves both in place.
+
+  Repos listed in `config/release-bypass.yaml` (`app_id`, `repos`) get two
   rulesets in place of classic protection: `repo-admin: merge gate` (PR and
   required checks, bypassed by that GitHub App so it can push release commits)
-  `repo-admin: history` (no force-push or deletion, no bypass), and
-  `repo-admin: release tags` (no tag can be moved or deleted, no bypass; new
-  tags can still be created). They also get immutable releases, so the assets of
-  a release published from then on can't be replaced. Classic protection is
-  removed only after all of these are in place. Removing a repo from the file
-  leaves its rulesets and immutable releases in place.
+  and `repo-admin: history` (no force-push or deletion, no bypass). Classic
+  protection is removed only after both exist. Removing a repo from the file
+  leaves its rulesets in place.
 
 - **`environments sync [--dry-run]`** — creates the deployment environments in
   `config/environments.yaml` and sets which refs may deploy to each. Entries are

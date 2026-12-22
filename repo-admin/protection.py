@@ -1236,17 +1236,18 @@ async def _reconcile_release(
     if not plan.contexts:
         detail = "release bypass: no required checks known, left as is"
         return _attention_result(repo, detail)
-    writes = await release_bypass.stale_protection(owner, repo, plan.contexts, app_id)
+    wanted = release_bypass.rulesets(plan.contexts, app_id)
+    writes = await release_bypass.stale_rulesets(owner, repo, wanted)
     drop_classic = plan.target.classic is not None
     if not writes and not drop_classic:
         status = Status.UNCHANGED
-        detail = f"release protection: {len(plan.contexts)} required checks"
+        detail = f"release rulesets: {len(plan.contexts)} required checks"
     else:
         status = Status.OK
         if not dry_run:
             await release_bypass.apply(owner, repo, writes, drop_classic=drop_classic)
         verb = "would update" if dry_run else "updated"
-        detail = f"{verb} release protection"
+        detail = f"{verb} release rulesets"
         if drop_classic:
             detail += ", replacing classic protection"
     return RepoResult(repo, result_line(repo.name, detail, status), status)
