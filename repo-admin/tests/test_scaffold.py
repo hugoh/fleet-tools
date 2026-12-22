@@ -262,9 +262,9 @@ async def test_rendered_workflows_are_valid_yaml(tmp_path: Path) -> None:
         yaml.safe_load(wf.read_text())
 
 
-def test_scaffolded_repo_passes_jactionlint(tmp_path: Path) -> None:
-    if not _have("jactionlint"):
-        pytest.skip("jactionlint not on PATH")
+def test_scaffolded_repo_passes_arbitre(tmp_path: Path) -> None:
+    if not _have("arbitre"):
+        pytest.skip("arbitre not on PATH")
     import asyncio
 
     target = tmp_path / "widget"
@@ -279,7 +279,7 @@ def test_scaffolded_repo_passes_jactionlint(tmp_path: Path) -> None:
     )
     proc = subprocess.run(
         [
-            "jactionlint",
+            "arbitre",
             "--ignore=unpinned-uses",
             *map(str, (target / ".github/workflows").glob("*.yml")),
         ],
