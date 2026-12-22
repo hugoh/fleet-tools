@@ -170,6 +170,7 @@ PAGES_DOMAINS_FILE = CONFIG_DIR / "pages-domains.yaml"
 BRANCH_PROTECTION_EXCLUDE_FILE = CONFIG_DIR / "branch-protection-exclude.yaml"
 REQUIRED_CHECK_IGNORE_FILE = CONFIG_DIR / "required-check-ignore.yaml"
 FORKS_INCLUDE_FILE = CONFIG_DIR / "forks-include.yaml"
+RELEASE_BYPASS_FILE = CONFIG_DIR / "release-bypass.yaml"
 FEATURES_FILE = CONFIG_DIR / "features.yaml"
 SECRETS_ENC_FILE = CONFIG_DIR / "secrets.enc.yaml"
 VARIABLES_FILE = CONFIG_DIR / "variables.yaml"
@@ -239,6 +240,14 @@ def default_required_check_ignore() -> dict[str, set[str]]:
     """
     raw = _load_yaml(REQUIRED_CHECK_IGNORE_FILE) or {}
     return {repo: set(checks or []) for repo, checks in raw.items()}
+
+
+def default_release_apps() -> dict[str, int]:
+    """Repo -> ID of the GitHub App allowed to push release commits to its
+    default branch, read from release-bypass.yaml (`app_id` and `repos`).
+    """
+    raw = _load_yaml(RELEASE_BYPASS_FILE) or {}
+    return {repo: raw["app_id"] for repo in raw.get("repos") or []}
 
 
 def default_pages_domains() -> dict[str, str]:

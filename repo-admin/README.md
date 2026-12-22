@@ -136,6 +136,13 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   only run via `workflow_call` are not audited: their caller gates them. It
   costs a few extra API calls per repo.
 
+  Repos listed in `config/release-bypass.yaml` (`app_id`, `repos`) get two
+  rulesets in place of classic protection: `repo-admin: merge gate` (PR and
+  required checks, bypassed by that GitHub App so it can push release commits)
+  and `repo-admin: history` (no force-push or deletion, no bypass). Classic
+  protection is removed only after both exist. Removing a repo from the file
+  leaves its rulesets in place.
+
 - **`security sync [--dry-run]`** — enables Dependabot vulnerability
   alerts (all repos, free) and disables Dependabot security updates (no
   Dependabot PRs), plus secret
