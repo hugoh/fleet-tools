@@ -837,7 +837,9 @@ async def cmd_protection_sync(args: argparse.Namespace) -> int:
     if public := [repo for repo in repos if not repo.is_private]:
         await run_parallel(
             public,
-            release_freeze.make_release_freeze_worker(owner, args.dry_run),
+            release_freeze.make_release_freeze_worker(
+                owner, args.dry_run, lib.default_tag_apps()
+            ),
             verbose=args.verbose,
             dry_run=args.dry_run,
         )

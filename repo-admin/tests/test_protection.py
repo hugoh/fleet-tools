@@ -284,6 +284,31 @@ def test_never_runs_on_pull_request(condition, expected):
     assert protection._never_runs_on_pull_request(condition) is expected
 
 
+@pytest.mark.parametrize(
+    ("condition", "never"),
+    [
+        (
+            (
+                "!cancelled() && github.event_name != 'pull_request'"
+                " && (github.ref == 'refs/heads/main' || inputs.dry-run)"
+            ),
+            True,
+        ),
+        (
+            (
+                "github.event_name == 'push' && contains(github.ref, '(')"
+                " || github.event_name == 'schedule'"
+            ),
+            True,
+        ),
+        ("(github.event_name == 'push' || inputs.x) && inputs.y", False),
+        ("github.event_name == 'push' || (inputs.x && inputs.y)", False),
+    ],
+)
+def test_never_runs_on_pull_request_respects_parentheses(condition, never):
+    assert protection._never_runs_on_pull_request(condition) is never
+
+
 async def test_push_only_jobs_keeps_job_conditioned_on_needs_outputs(monkeypatch):
     async def fake_docs(owner, name, ref):
         return [
