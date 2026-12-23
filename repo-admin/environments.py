@@ -6,12 +6,11 @@ Environments the file doesn't name are left alone.
 from __future__ import annotations
 
 from lib import (
-    GhError,
     Repo,
     RepoResult,
     Status,
     api_raw,
-    error_message,
+    raise_for_error,
     result_line,
     run_reconcile,
 )
@@ -30,8 +29,7 @@ def _policy(spec: dict) -> dict | None:
 
 async def _call(method: str, path: str, body: dict | None = None):
     response = await api_raw(method, path, json=body)
-    if not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    raise_for_error(response)
     return response
 
 
@@ -64,8 +62,8 @@ async def _stale(owner: str, repo: str, name: str, spec: dict) -> list[Write]:
     entries = []
     response = await api_raw("GET", base)
     exists = response.status_code != 404
-    if exists and not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    if exists:
+        raise_for_error(response)
     live_env = response.json() if exists else {}
     policy_matches = exists and live_env.get("deployment_branch_policy") == policy
     reviewers = spec.get("reviewers")

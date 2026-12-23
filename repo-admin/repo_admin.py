@@ -102,10 +102,10 @@ from lib import (
     default_owner,
     default_release_apps,
     default_required_check_ignore,
-    error_message,
     list_repos,
     paginated,
     partition_fields,
+    raise_for_error,
     result_line,
     run_parallel,
     run_reconcile,
@@ -328,7 +328,7 @@ async def _semantic_pr_required(owner: str, name: str, default_branch: str) -> b
     elif response.is_success:
         classic = response.json()
     else:
-        raise GhError(error_message(response), status_code=response.status_code)
+        raise_for_error(response)
     repo_rulesets, org_rulesets = await protection._matching_rulesets(
         owner, name, default_branch
     )
@@ -635,9 +635,7 @@ async def _fetch_security_state(
     # endpoint, not an error either way.
     vuln_response = await api_raw("GET", f"/repos/{owner}/{name}/vulnerability-alerts")
     if vuln_response.status_code not in (204, 404):
-        raise GhError(
-            error_message(vuln_response), status_code=vuln_response.status_code
-        )
+        raise_for_error(vuln_response)
     vuln_alerts_enabled = vuln_response.status_code == 204
 
     # 200 = available (body has "enabled"), 404 = not available on this plan.
@@ -645,7 +643,7 @@ async def _fetch_security_state(
         "GET", f"/repos/{owner}/{name}/private-vulnerability-reporting"
     )
     if pvr_response.status_code not in (200, 404):
-        raise GhError(error_message(pvr_response), status_code=pvr_response.status_code)
+        raise_for_error(pvr_response)
     pvr_json = pvr_response.json() if pvr_response.status_code == 200 else None
 
     # 200 = available (body has "state"), 404/403 = not available on this
@@ -654,9 +652,7 @@ async def _fetch_security_state(
         "GET", f"/repos/{owner}/{name}/code-scanning/default-setup"
     )
     if codeql_response.status_code not in (200, 403, 404):
-        raise GhError(
-            error_message(codeql_response), status_code=codeql_response.status_code
-        )
+        raise_for_error(codeql_response)
     codeql_json = codeql_response.json() if codeql_response.status_code == 200 else None
 
     return repo_json, vuln_alerts_enabled, pvr_json, codeql_json
@@ -703,23 +699,15 @@ def make_security_features_worker(owner: str, dry_run: bool):
             )
             if security_response.status_code == 422:
                 unavailable.append("secret scanning")
-            elif not security_response.is_success:
-                raise GhError(
-                    error_message(security_response),
-                    status_code=security_response.status_code,
-                )
+            else:
+                raise_for_error(security_response)
 
             # 204 = disabled; 404 = alerts are off, so security updates are too.
             dependabot_response = await api_raw(
                 "DELETE", f"/repos/{owner}/{repo.name}/automated-security-fixes"
             )
-            if dependabot_response.status_code != 404 and not (
-                dependabot_response.is_success
-            ):
-                raise GhError(
-                    error_message(dependabot_response),
-                    status_code=dependabot_response.status_code,
-                )
+            if dependabot_response.status_code != 404:
+                raise_for_error(dependabot_response)
 
             # 404 = not available on this plan.
             pvr_response = await api_raw(
@@ -727,10 +715,8 @@ def make_security_features_worker(owner: str, dry_run: bool):
             )
             if pvr_response.status_code == 404:
                 unavailable.append("private vulnerability reporting")
-            elif not pvr_response.is_success:
-                raise GhError(
-                    error_message(pvr_response), status_code=pvr_response.status_code
-                )
+            else:
+                raise_for_error(pvr_response)
 
             # 403/404 = not available on this plan or repo; 422 = no
             # CodeQL-supported language detected in the repo.
@@ -741,11 +727,8 @@ def make_security_features_worker(owner: str, dry_run: bool):
             )
             if codeql_response.status_code in (403, 404, 422):
                 unavailable.append("code scanning")
-            elif not codeql_response.is_success:
-                raise GhError(
-                    error_message(codeql_response),
-                    status_code=codeql_response.status_code,
-                )
+            else:
+                raise_for_error(codeql_response)
 
             status = classify_status(
                 at_target=not unavailable,
@@ -1195,8 +1178,7 @@ async def _fetch_pages_config(owner: str, name: str) -> dict | None:
     response = await api_raw("GET", f"/repos/{owner}/{name}/pages")
     if response.status_code == 404:
         return None
-    if not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    raise_for_error(response)
     return response.json()
 
 

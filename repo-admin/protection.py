@@ -6,7 +6,6 @@ classic branch protection and repository rulesets, and builds per-repo workers.
 from __future__ import annotations
 
 import asyncio
-import base64
 import copy
 import enum
 import re
@@ -23,7 +22,8 @@ from lib import (
     Status,
     api_json,
     api_raw,
-    error_message,
+    file_text,
+    raise_for_error,
     result_line,
     run_reconcile,
 )
@@ -233,8 +233,7 @@ async def _workflow_docs(owner: str, name: str, ref: str) -> list[dict]:
     )
     if listing.status_code == 404:
         return []
-    if not listing.is_success:
-        raise GhError(error_message(listing), status_code=listing.status_code)
+    raise_for_error(listing)
     entries = listing.json()
     if not isinstance(entries, list):
         return []
@@ -245,22 +244,22 @@ async def _workflow_docs(owner: str, name: str, ref: str) -> list[dict]:
         if entry.get("type") == "file"
         and entry.get("name", "").endswith((".yml", ".yaml"))
     ]
-    blobs = await asyncio.gather(
+    texts = await asyncio.gather(
         *(
-            api_json(
-                "GET",
-                f"/repos/{owner}/{name}/contents/.github/workflows/{filename}",
-                params={"ref": ref},
-            )
+            file_text(owner, name, f".github/workflows/{filename}", ref=ref)
             for filename in filenames
-        )
+        ),
+        return_exceptions=True,
     )
     docs: list[dict] = []
-    for blob in blobs:
+    for text in texts:
+        if isinstance(text, ValueError):
+            continue
+        if isinstance(text, BaseException):
+            raise text
         try:
-            content = base64.b64decode(blob["content"]).decode("utf-8")
-            doc = yaml.safe_load(content) or {}
-        except (ValueError, yaml.YAMLError):
+            doc = yaml.safe_load(text) or {}
+        except yaml.YAMLError:
             continue
         if isinstance(doc, dict):
             docs.append(doc)
@@ -850,8 +849,7 @@ async def _matching_rulesets(
     )
     if listing.status_code in (403, 404):
         return [], []
-    if not listing.is_success:
-        raise GhError(error_message(listing), status_code=listing.status_code)
+    raise_for_error(listing)
     summaries = listing.json()
     if not isinstance(summaries, list):
         return [], []
@@ -888,8 +886,7 @@ async def _put_ruleset_checks(
     response = await api_raw(
         "PUT", f"/repos/{owner}/{name}/rulesets/{ruleset['id']}", json=payload
     )
-    if not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    raise_for_error(response)
 
 
 def _attention_result(repo: Repo, detail: str) -> RepoResult:
@@ -939,8 +936,7 @@ async def _create_protection_ruleset(
     )
     if response.status_code in (403, 404):
         return False
-    if not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    raise_for_error(response)
     return True
 
 
@@ -1048,8 +1044,7 @@ async def _classic_protection(owner: str, repo: Repo) -> tuple[dict | None, bool
     )
     if response.status_code in (403, 404):
         return None, response.status_code == 403
-    if not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    raise_for_error(response)
     return response.json(), False
 
 
@@ -1222,8 +1217,7 @@ async def _put_classic_protection(owner: str, repo: Repo, contexts: list[str]) -
     )
     if response.status_code == 403:
         return False
-    if not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    raise_for_error(response)
     return True
 
 
@@ -1348,13 +1342,11 @@ def make_branch_unprotect_worker(owner: str, dry_run: bool):
                 repo.name, "already unprotected (excluded)", Status.UNCHANGED
             )
             return RepoResult(repo, line, Status.UNCHANGED)
-        if not response.is_success:
-            raise GhError(error_message(response), status_code=response.status_code)
+        raise_for_error(response)
 
         if not dry_run:
             deleted = await api_raw("DELETE", path(repo))
-            if not deleted.is_success:
-                raise GhError(error_message(deleted), status_code=deleted.status_code)
+            raise_for_error(deleted)
 
         verb = "would remove" if dry_run else "removed"
         line = result_line(repo.name, f"{verb} protection (excluded)", Status.OK)

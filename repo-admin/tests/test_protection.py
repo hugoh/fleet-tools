@@ -1,10 +1,9 @@
 import asyncio
-import base64
 
 import protection
 import pytest
 from helpers import REPO, _FakeResponse, _FakeResponseWithJson
-from lib import Status
+from lib import GhError, Status
 
 # ---------------------------------------------------------------------------
 # protection sync
@@ -1143,12 +1142,10 @@ def test_own_reusable_check_matches_first_segment_and_matrix_leg():
 
 
 async def test_workflow_docs_feed_reusable_job_prefixes(monkeypatch):
-    hk_yml = base64.b64encode(
-        b"jobs:\n  hk:\n    uses: hugoh/gh-workflows/.github/workflows/hk.yml@x\n"
-    ).decode()
-    ci_yml = base64.b64encode(
-        b"jobs:\n  build:\n    name: Build\n    runs-on: ubuntu-latest\n    steps: []\n"
-    ).decode()
+    hk_yml = "jobs:\n  hk:\n    uses: hugoh/gh-workflows/.github/workflows/hk.yml@x\n"
+    ci_yml = (
+        "jobs:\n  build:\n    name: Build\n    runs-on: ubuntu-latest\n    steps: []\n"
+    )
 
     async def fake_api_raw(method, path, **kwargs):
         assert path.endswith("/contents/.github/workflows")
@@ -1161,14 +1158,41 @@ async def test_workflow_docs_feed_reusable_job_prefixes(monkeypatch):
             ],
         )
 
-    async def fake_api_json(method, path, **kwargs):
-        content = hk_yml if path.endswith("hk.yml") else ci_yml
-        return {"content": content}
+    async def fake_file_text(owner, repo, path, *, ref):
+        return hk_yml if path.endswith("hk.yml") else ci_yml
 
     monkeypatch.setattr(protection, "api_raw", fake_api_raw)
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
+    monkeypatch.setattr(protection, "file_text", fake_file_text)
     docs = await protection._workflow_docs("hugoh", "repo", "main")
     assert protection._own_reusable_job_prefixes(docs) == {"hk"}
+
+
+async def test_workflow_docs_skips_files_it_cannot_parse(monkeypatch):
+    async def fake_api_raw(method, path, **kwargs):
+        names = ("binary.yml", "broken.yml", "ok.yml")
+        return _FakeResponseWithJson(200, [{"name": n, "type": "file"} for n in names])
+
+    async def fake_file_text(owner, repo, path, *, ref):
+        if path.endswith("binary.yml"):
+            raise ValueError("no text content")
+        return "a: [" if path.endswith("broken.yml") else "jobs: {}"
+
+    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    monkeypatch.setattr(protection, "file_text", fake_file_text)
+    assert await protection._workflow_docs("hugoh", "r", "main") == [{"jobs": {}}]
+
+
+async def test_workflow_docs_does_not_hide_a_failed_request(monkeypatch):
+    async def fake_api_raw(method, path, **kwargs):
+        return _FakeResponseWithJson(200, [{"name": "ci.yml", "type": "file"}])
+
+    async def fake_file_text(owner, repo, path, *, ref):
+        raise GhError("down", status_code=500)
+
+    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    monkeypatch.setattr(protection, "file_text", fake_file_text)
+    with pytest.raises(GhError, match="down"):
+        await protection._workflow_docs("hugoh", "r", "main")
 
 
 async def test_workflow_docs_empty_when_no_workflows_dir(monkeypatch):
@@ -1816,12 +1840,12 @@ async def test_workflow_docs_fetches_files_concurrently(monkeypatch):
             ],
         )
 
-    async def fake_api_json(method, path, **kwargs):
-        return {"content": base64.b64encode(b"jobs: {}").decode()}
+    async def fake_file_text(owner, repo, path, *, ref):
+        return "jobs: {}"
 
-    tracked = _Concurrency(fake_api_json)
+    tracked = _Concurrency(fake_file_text)
     monkeypatch.setattr(protection, "api_raw", fake_api_raw)
-    monkeypatch.setattr(protection, "api_json", tracked)
+    monkeypatch.setattr(protection, "file_text", tracked)
     assert len(await protection._workflow_docs("hugoh", "repo", "main")) == 3
     assert tracked.peak == 3
 

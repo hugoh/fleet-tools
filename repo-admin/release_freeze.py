@@ -6,7 +6,7 @@ replaced.
 from __future__ import annotations
 
 import release_bypass
-from lib import GhError, Repo, RepoResult, Status, api_raw, error_message, result_line
+from lib import Repo, RepoResult, Status, api_raw, raise_for_error, result_line
 
 TAGS_NAME = "repo-admin: release tags"
 # Major tags such as `v4` move on every release of a GitHub Action.
@@ -29,8 +29,7 @@ async def _immutable_releases_enabled(path: str) -> bool:
     response = await api_raw("GET", path)
     if response.status_code == 404:
         return False
-    if not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    raise_for_error(response)
     return bool(response.json().get("enabled"))
 
 

@@ -5,7 +5,7 @@ per ruleset, hence history protection lives in a second one with none.
 
 from __future__ import annotations
 
-from lib import GhError, Repo, api_raw, error_message
+from lib import Repo, api_raw, raise_for_error
 
 Write = tuple[str, str, dict | None]
 
@@ -85,8 +85,7 @@ def _covers(actual, desired) -> bool:
 
 async def _get(path: str):
     response = await api_raw("GET", path)
-    if not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    raise_for_error(response)
     return response.json()
 
 
@@ -113,5 +112,4 @@ async def apply(
         writes = [*writes, ("DELETE", path, None)]
     for method, path, body in writes:
         response = await api_raw(method, path, json=body)
-        if not response.is_success:
-            raise GhError(error_message(response), status_code=response.status_code)
+        raise_for_error(response)
