@@ -52,11 +52,21 @@ jobs:
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || inputs.prerelease != '')
     timeout-minutes: 5
     runs-on: ubuntu-latest
+    environment: ${{ inputs.prerelease != '' && 'prerelease' || 'release' }}
     permissions:
       contents: write
     outputs:
       releases: ${{ steps.releases.outputs.releases }}
     steps:
+      # Only the App may create tags.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.TAG_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAG_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -66,7 +76,7 @@ jobs:
         id: explicit
         if: inputs.tag == '' && inputs.prerelease != ''
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           TAG: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
@@ -90,6 +100,7 @@ jobs:
         uses: hugoh/cog-bump@ac9398df66bbccdc1aaad0d4fe8dfe4e35ee768e # v0.5.0
         with:
           config: cog.toml
+          token: ${{ steps.app-token.outputs.token }}
 
       # existing-tags: a re-run after a failure finds its tags already pushed.
       # The steps below skip what is already released.
