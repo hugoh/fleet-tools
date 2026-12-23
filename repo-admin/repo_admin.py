@@ -1339,8 +1339,12 @@ def _echo_name_line(text: str, *, file=None) -> None:
     print(text, file=file)
 
 
-def secrets_sync_line(secret_name: str, repo_name: str, *, dry_run: bool) -> str:
+def secrets_sync_line(
+    secret_name: str, repo_name: str, *, dry_run: bool, environment: str | None = None
+) -> str:
     detail = f"would set {secret_name}" if dry_run else f"set {secret_name}"
+    if environment:
+        detail += f" ({environment})"
     return result_line(repo_name, detail, Status.OK)
 
 
@@ -1359,7 +1363,9 @@ def make_secrets_sync_worker(
     scope: dict = {"environment": environment} if environment else {}
 
     async def worker(repo: Repo) -> RepoResult:
-        line = secrets_sync_line(secret_name, repo.name, dry_run=dry_run)
+        line = secrets_sync_line(
+            secret_name, repo.name, dry_run=dry_run, environment=environment
+        )
         if not dry_run:
             await lib.set_repo_secret(owner, repo.name, secret_name, value, **scope)
         return RepoResult(repo, line, Status.OK)
@@ -1454,9 +1460,10 @@ async def cmd_secrets_sync(args: argparse.Namespace) -> int:
             (
                 _scoped(binding["repos"], only, skip),
                 binding["value"],
-                binding.get("environment"),
+                environment,
             )
             for binding in config[name]
+            for environment in lib.binding_environments(binding)
         ]
 
     def missing_value_error(name, target_repos):

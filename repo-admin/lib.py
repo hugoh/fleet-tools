@@ -329,31 +329,46 @@ def default_variables() -> dict[str, list[str]]:
     return _load_repo_map(VARIABLES_FILE)
 
 
+def binding_environments(binding: dict) -> list[str | None]:
+    """The environments a secret goes to; `[None]` for a plain repo secret."""
+    environment = binding.get("environment")
+    return environment if isinstance(environment, list) else [environment]
+
+
 def _normalize_bindings(name: str, spec: object) -> list[dict]:
-    """Validates one secret's `[{repos: [...], value: str}, ...]` spec and
+    """Validates one secret's `[{repos, value, environment?}, ...]` spec and
     returns it with every field defaulted. A repo may appear under only one
-    binding of a given name -- two values for the same repo/name is
-    ambiguous, not a merge.
+    binding of a given name and environment -- two values for the same target
+    is ambiguous, not a merge.
     """
     if not isinstance(spec, list):
         raise GhError(
             f"{name} in {SECRETS_ENC_FILE.name}: expected a list of "
             "{repos, value} bindings, got {type(spec).__name__}"
         )
-    seen: set[str] = set()
+    seen: dict[str | None, set[str]] = {}
     bindings: list[dict] = []
     for entry in spec:
         repos = list((entry or {}).get("repos", []))
-        clash = seen.intersection(repos)
+        binding = {"repos": repos, "value": (entry or {}).get("value", "")}
+        if (environment := (entry or {}).get("environment")) is not None:
+            binding["environment"] = environment
+        environments = binding_environments(binding)
+        if environment is not None and not (
+            environments and all(isinstance(e, str) for e in environments)
+        ):
+            raise GhError(
+                f"{name} in {SECRETS_ENC_FILE.name}: environment must be a name "
+                "or a list of names"
+            )
+        clash = {r for e in environments for r in seen.get(e, set()) & set(repos)}
         if clash:
             raise GhError(
                 f"{name} in {SECRETS_ENC_FILE.name}: "
                 f"{', '.join(sorted(clash))} listed in more than one binding"
             )
-        seen.update(repos)
-        binding = {"repos": repos, "value": (entry or {}).get("value", "")}
-        if environment := (entry or {}).get("environment"):
-            binding["environment"] = environment
+        for e in environments:
+            seen.setdefault(e, set()).update(repos)
         bindings.append(binding)
     return bindings
 

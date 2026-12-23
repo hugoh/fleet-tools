@@ -157,8 +157,8 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   branches, tags or protected_branches, any ref may deploy. `reviewers` lists the
   GitHub users of whom one must approve each deployment. Unlisted environments
   are left alone. A
-  `secrets.enc.yaml` binding with `environment:` puts a secret in one
-  (`secrets sync`).
+  `secrets.enc.yaml` binding with `environment:` (a name or a list of names)
+  puts a secret in those environments (`secrets sync`).
 
 - **`security sync [--dry-run]`** — enables Dependabot vulnerability
   alerts (all repos, free) and disables Dependabot security updates (no

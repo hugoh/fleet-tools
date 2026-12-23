@@ -1818,6 +1818,35 @@ async def test_cmd_secrets_sync_errors_on_unknown_secret_name(monkeypatch, capsy
     assert "NOT_CONFIGURED" in capsys.readouterr().err
 
 
+async def test_cmd_secrets_sync_sets_every_environment_of_a_binding(
+    monkeypatch, capsys
+):
+    binding = {**_binding(["repo-a"], "va"), "environment": ["release", "prerelease"]}
+    monkeypatch.setattr(repo_admin.lib, "load_secrets", lambda: {"NAME_A": [binding]})
+    calls = []
+
+    async def fake_set_repo_secret(owner, repo, name, value, **scope):
+        calls.append((repo, name, value, scope))
+
+    monkeypatch.setattr(repo_admin.lib, "set_repo_secret", fake_set_repo_secret)
+
+    async def fake_list_repos(owner, *, only=None, **kwargs):
+        return [
+            Repo(name="repo-a", default_branch="main", is_private=False, is_fork=False)
+        ]
+
+    monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
+    args = argparse.Namespace(
+        dry_run=False, repos=[], skip=None, secret=None, verbose=True
+    )
+    assert await repo_admin.cmd_secrets_sync(args) == 0
+    assert calls == [
+        ("repo-a", "NAME_A", "va", {"environment": "release"}),
+        ("repo-a", "NAME_A", "va", {"environment": "prerelease"}),
+    ]
+    assert "set NAME_A (prerelease)" in capsys.readouterr().out
+
+
 async def test_cmd_secrets_sync_only_filters_within_each_binding(monkeypatch):
     monkeypatch.setattr(
         repo_admin.lib,
