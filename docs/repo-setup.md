@@ -70,6 +70,10 @@ name: ci
 on:
   push: { branches: [main] }
   pull_request:
+  workflow_dispatch:       # only for released repos
+    inputs:
+      version: { type: string, default: "" }      # e.g. 2.0.0-rc.1
+      dry_run: { type: boolean, default: false }
 permissions: {}
 concurrency:
   group: ci-caller-${{ github.event.pull_request.number || github.ref }}
@@ -94,15 +98,21 @@ jobs:
           # allowed-skips: <jobs that may legitimately skip on a PR>
   release:                 # only for released repos
     needs: ci-gate
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     uses: hugoh/gh-workflows/.github/workflows/release.yml@<pinned-sha>
     # All three are required, even when no files are attached.
     permissions: { contents: write, id-token: write, attestations: write }
+    with:
+      version: ${{ inputs.version || '' }}
+      dry-run: ${{ inputs.dry_run || false }}
 ```
 
 `protection sync` requires `ci-gate` instead of the jobs it lists (including
 the `hk / lint` check of a caller job), so adding a new CI job means adding it
 to `ci-gate`'s `needs`, not adding a required check by name.
+
+To cut a pre-release, run the workflow by hand on any branch with a `version`
+such as `2.0.0-rc.1`. Stable versions can only come from the default branch.
 
 ## Do NOT
 

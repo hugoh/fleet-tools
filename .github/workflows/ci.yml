@@ -13,6 +13,10 @@ on:
         description: Existing <package>-vX.Y.Z tag to release (GitHub release and PyPI publish); skips the Conventional-Commit bump. Leave empty for normal use.
         required: false
         type: string
+      prerelease:
+        description: New <package>-vX.Y.Z-rc.N tag to create on this commit and publish as a pre-release; allowed from any branch.
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-caller-${{ github.event.pull_request.number || github.ref }}
@@ -44,8 +48,8 @@ jobs:
 
   release:
     needs: ci-gate
-    # workflow_dispatch can run from any branch; only main releases.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # workflow_dispatch can run from any branch: only pre-releases may leave one.
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || inputs.prerelease != '')
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
@@ -58,43 +62,49 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      # The bump pushes its tags before the releases exist, so a run that failed
-      # in between leaves a tagged commit that a re-run would find nothing to
-      # bump on. Pick up all of its tags again: the steps below and the PyPI
-      # upload skip what is already there.
-      - name: Look for unfinished releases of this commit
-        id: resume
-        if: inputs.tag == ''
+      - name: Tag a pre-release
+        id: explicit
+        if: inputs.tag == '' && inputs.prerelease != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
-          tags=$(git tag --points-at HEAD | grep -E '^[a-z]+-v[0-9]+\.[0-9]+\.[0-9]+$' || true)
-          for tag in $tags; do
-            gh release view "$tag" > /dev/null 2>&1 && continue
-            echo "::notice title=release::resuming unfinished release $tag"
-            { echo "tags<<EOF"; echo "$tags"; echo "EOF"; } >> "$GITHUB_OUTPUT"
-            break
-          done
+          if ! [[ "$TAG" =~ ^(asyncgh|reconcilekit|repokit)-v[0-9]+\.[0-9]+\.[0-9]+-(a|alpha|b|beta|rc)\.[0-9]+$ ]]; then
+            echo "::error title=release::invalid pre-release '$TAG': use one such as asyncgh-v2.2.0-rc.1"
+            exit 1
+          fi
+          # Already on this commit: a re-run, and the steps below skip what is done.
+          existing=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)
+          if [ -z "$existing" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$(git rev-parse HEAD)" > /dev/null
+            git tag "$TAG"
+          elif [ "$existing" != "$(git rev-parse HEAD)" ]; then
+            echo "::error title=release::$TAG already exists on another commit"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - id: bump
-        if: inputs.tag == '' && steps.resume.outputs.tags == ''
-        uses: hugoh/cog-bump@b182bdc3fbea780a0fbe835027fa59afb04893dd # v0.4.0
+        if: inputs.tag == '' && inputs.prerelease == ''
+        uses: hugoh/cog-bump@ac9398df66bbccdc1aaad0d4fe8dfe4e35ee768e # v0.5.0
         with:
           config: cog.toml
 
+      # existing-tags: a re-run after a failure finds its tags already pushed.
+      # The steps below skip what is already released.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: (inputs.tag || steps.resume.outputs.tags || steps.bump.outputs.tags) != ''
+        if: (inputs.tag || steps.explicit.outputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags) != ''
         with:
           enable-cache: false
 
       # GitHub's --generate-notes lists every PR since the last release of any
       # package; git-cliff keeps only commits that touched this package.
       - name: Create GitHub releases
-        if: (inputs.tag || steps.resume.outputs.tags || steps.bump.outputs.tags) != ''
+        if: (inputs.tag || steps.explicit.outputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags) != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAGS: ${{ inputs.tag || steps.resume.outputs.tags || steps.bump.outputs.tags }}
+          TAGS: ${{ inputs.tag || steps.explicit.outputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags }}
           # renovate: datasource=pypi depName=git-cliff
           GIT_CLIFF_VERSION: 2.14.2
         run: |
@@ -107,12 +117,14 @@ jobs:
               || git rev-list --max-parents=0 "$tag" | tail -n 1)
             uvx "git-cliff@${GIT_CLIFF_VERSION}" --include-path "${pkg}/**" --tag-pattern "^${pkg}-v" \
               --strip all --tag "$tag" "${from}..${tag}" > "$RUNNER_TEMP/notes.md"
-            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+            prerelease=()
+            case "${tag##*-v}" in *-*) prerelease=(--prerelease) ;; esac
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}"
           done <<< "$TAGS"
 
       - id: releases
         env:
-          TAGS: ${{ inputs.tag || steps.resume.outputs.tags || steps.bump.outputs.tags }}
+          TAGS: ${{ inputs.tag || steps.explicit.outputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags }}
         run: |
           set -euo pipefail
           releases=$(jq -Rnc '[inputs | select(length > 0) | {tag: ., pkg: (split("-v") | .[:-1] | join("-v"))}]' <<< "$TAGS")

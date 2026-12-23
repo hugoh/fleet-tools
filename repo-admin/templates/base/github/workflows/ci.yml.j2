@@ -6,6 +6,18 @@ on:
     branches:
       - << default_branch >>
   pull_request:
+<% if release %>
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release exactly this version, e.g. 2.0.0-rc.1; a suffix makes it a pre-release, allowed from any branch
+        type: string
+        default: ""
+      dry_run:
+        description: Work out the version and build without releasing
+        type: boolean
+        default: false
+<% endif %>
 
 permissions: {}
 
@@ -54,14 +66,16 @@ jobs:
 
   release:
     needs: ci-gate
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     uses: hugoh/gh-workflows/.github/workflows/release.yml@<< gh_workflows_ref >>
     permissions:
       contents: write
       id-token: write
       attestations: write
-<% if action %>
     with:
+      version: ${{ inputs.version || '' }}
+      dry-run: ${{ inputs.dry_run || false }}
+<% if action %>
       major-tag: true
 <% endif %>
 <% if pypi %>
@@ -69,7 +83,7 @@ jobs:
   # Runs the build backend and its dependencies, so it gets no publishing token.
   build-pypi:
     needs: release
-    if: needs.release.outputs.tag != ''
+    if: needs.release.outputs.tag != '' && !inputs.dry_run
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
