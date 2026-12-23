@@ -33,11 +33,18 @@ jobs:
       packages: read
       statuses: write
 
+  site:
+    uses: hugoh/gh-workflows/.github/workflows/pages-build.yml@dc97bc8767de1fb20116293aa7fcb20fcdcf81df # v1.54.0
+    permissions:
+      contents: read
+    with:
+      path: public
+
   # The single required status check, and all that release waits on. hk's `ci`
   # profile already runs every package's tests.
   ci-gate:
     if: always()
-    needs: [hk]
+    needs: [hk, site]
     timeout-minutes: 2
     runs-on: ubuntu-latest
     permissions: {}
@@ -189,3 +196,11 @@ jobs:
         with:
           packages-dir: dist
           skip-existing: true
+
+  pages:
+    needs: ci-gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: hugoh/gh-workflows/.github/workflows/pages-deploy.yml@dc97bc8767de1fb20116293aa7fcb20fcdcf81df # v1.54.0
+    permissions:
+      pages: write
+      id-token: write

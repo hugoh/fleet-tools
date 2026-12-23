@@ -24,8 +24,7 @@ compares it to what you want, and either reports the plan or applies it.
 
 Full API reference, generated from the docstrings:
 [hugoh.github.io/fleet-tools/reconcilekit](https://hugoh.github.io/fleet-tools/reconcilekit/)
-(rebuilt on every push that touches this package -- see
-`.github/workflows/docs.yml`).
+(rebuilt on every push to `main`).
 
 ## Example
 
