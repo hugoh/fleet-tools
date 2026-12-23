@@ -16,14 +16,13 @@ from datetime import UTC, datetime, timedelta
 import lib
 from lib import (
     DEFAULT_JOBS,
-    GhError,
     Repo,
     api_json,
     api_raw,
     default_owner,
-    error_message,
     list_repos,
     public_repos,
+    raise_for_error,
 )
 from rich.table import Table
 
@@ -56,8 +55,7 @@ async def _fetch_repo_commit_dates(
                     "page": str(page),
                 },
             )
-        if not response.is_success:
-            raise GhError(error_message(response), status_code=response.status_code)
+        raise_for_error(response)
         items = response.json()
         if not items:
             break

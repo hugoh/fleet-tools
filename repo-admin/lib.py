@@ -12,7 +12,6 @@ which belongs in a package with consumers outside this account.
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 import re
 import subprocess
@@ -34,11 +33,12 @@ from asyncgh import (
     api_json,
     api_raw,
     encrypt_secret_value,
-    error_message,
     fetch_repos,
+    file_text,
     graphql,
     paginated,
     public_repos,
+    raise_for_error,
     set_repo_secret,
     set_repo_variable,
     viewer,
@@ -131,8 +131,8 @@ __all__ = [  # re-exported from asyncgh / reconcilekit / repokit for repo-admin'
     "console",
     "default_owner",
     "encrypt_secret_value",
-    "error_message",
     "fetch_repos",
+    "file_text",
     "filter_repos",
     "graphql",
     "list_repos",
@@ -141,6 +141,7 @@ __all__ = [  # re-exported from asyncgh / reconcilekit / repokit for repo-admin'
     "print_status",
     "progress_bar",
     "public_repos",
+    "raise_for_error",
     "result_line",
     "run_cli",
     "run_parallel",
@@ -514,14 +515,12 @@ async def fetch_workflow_texts(owner: str, repo: str) -> list[str]:
     listing = await api_raw("GET", f"/repos/{owner}/{repo}/contents/.github/workflows")
     if listing.status_code == 404:
         return []
-    if not listing.is_success:
-        raise GhError(error_message(listing), status_code=listing.status_code)
+    raise_for_error(listing)
     texts: list[str] = []
     for entry in listing.json():
         if entry.get("type") != "file" or not entry["name"].endswith((".yml", ".yaml")):
             continue
-        blob = await api_json("GET", f"/repos/{owner}/{repo}/contents/{entry['path']}")
-        texts.append(base64.b64decode(blob["content"]).decode())
+        texts.append(await file_text(owner, repo, entry["path"]))
     return texts
 
 

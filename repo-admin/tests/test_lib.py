@@ -532,7 +532,10 @@ async def test_fetch_workflow_texts_downloads_each_yaml_file(
     ).mock(
         return_value=httpx.Response(
             200,
-            json={"content": base64.b64encode(b"on: push\n").decode()},
+            json={
+                "encoding": "base64",
+                "content": base64.b64encode(b"on: push\n").decode(),
+            },
         )
     )
     assert await lib.fetch_workflow_texts("hugoh", "gh-digest") == ["on: push\n"]
