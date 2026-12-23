@@ -60,6 +60,11 @@ description = "Build repokit's API docs"
 dir = "repokit"
 run = "uv run --with pdoc pdoc repokit --output-directory ../public/repokit"
 
+[tasks.pages-build]
+description = "Build the documentation site into public/"
+depends = ["docs"]
+run = "cp docs/site/index.html public/"
+
 [env]
 # https://setuptools-scm.readthedocs.io/latest/usage/#jujutsu-jj-repositories
 SETUPTOOLS_SCM_DISABLE_JJ = "1"

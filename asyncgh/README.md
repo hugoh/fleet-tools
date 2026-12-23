@@ -35,8 +35,7 @@ GraphQL built in rather than bolted on.
 
 Full API reference, generated from the docstrings:
 [hugoh.github.io/fleet-tools/asyncgh](https://hugoh.github.io/fleet-tools/asyncgh/)
-(rebuilt on every push that touches this package -- see
-`.github/workflows/docs.yml`).
+(rebuilt on every push to `main`).
 
 ## Auth
 

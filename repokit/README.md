@@ -18,8 +18,7 @@ Published to PyPI as `hugoh-repokit`; imported as `repokit`.
 
 Full API reference, generated from the docstrings:
 [hugoh.github.io/fleet-tools/repokit](https://hugoh.github.io/fleet-tools/repokit/)
-(rebuilt on every push that touches this package — see
-`.github/workflows/docs.yml`).
+(rebuilt on every push to `main`).
 
 ## Example
 
