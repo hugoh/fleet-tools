@@ -63,18 +63,20 @@ jobs:
         with:
           config: cog.toml
 
+      # existing-tags: a re-run after a failure finds its tags already pushed.
+      # The steps below skip what is already released.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: (inputs.tag || steps.bump.outputs.tags) != ''
+        if: (inputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags) != ''
         with:
           enable-cache: false
 
       # GitHub's --generate-notes lists every PR since the last release of any
       # package; git-cliff keeps only commits that touched this package.
       - name: Create GitHub releases
-        if: (inputs.tag || steps.bump.outputs.tags) != ''
+        if: (inputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags) != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAGS: ${{ inputs.tag || steps.bump.outputs.tags }}
+          TAGS: ${{ inputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags }}
           # renovate: datasource=pypi depName=git-cliff
           GIT_CLIFF_VERSION: 2.14.2
         run: |
@@ -92,7 +94,7 @@ jobs:
 
       - id: releases
         env:
-          TAGS: ${{ inputs.tag || steps.bump.outputs.tags }}
+          TAGS: ${{ inputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags }}
         run: |
           set -euo pipefail
           releases=$(jq -Rnc '[inputs | select(length > 0) | {tag: ., pkg: (split("-v") | .[:-1] | join("-v"))}]' <<< "$TAGS")

@@ -50,8 +50,9 @@ See [`repo-admin/README.md`](repo-admin/README.md) for the full command set and
   Conventional Commits, plus a GitHub release. The version lives only in the
   tag — `hatch-vcs` derives it at build time — so nothing lands back on `main`.
   The same `ci.yml` run then builds each tagged package and publishes it to
-  PyPI via trusted publishing (environment `pypi-<pkg>`). If a publish fails,
-  use "Re-run failed jobs" on that run.
+  PyPI via trusted publishing (environment `pypi-<pkg>`). If the
+  release or a publish fails, use "Re-run failed jobs" on that run: it creates
+  the GitHub releases that are missing and skips what PyPI already has.
 - Breaking changes on a `0.x` package bump the minor, not `1.0.0`; reach
   `1.0.0` deliberately with `cog bump --package <pkg> --version 1.0.0`, then
   push the tag.
