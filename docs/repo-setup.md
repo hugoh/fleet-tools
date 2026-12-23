@@ -15,10 +15,11 @@ Run from `fleet-tools/`:
 
 - **`merge sync`** — auto-merge, delete-branch-on-merge, PR-branch auto-update.
 - **`protection sync`** — require status checks + a PR (0 approvals, no direct
-  pushes) before merging. Required contexts are sampled from the latest PR's
-  own-workflow check runs. Public repos use classic branch protection. Private
-  repos on the Free plan get neither classic protection nor rulesets, so nothing
-  is enforced on them.
+  pushes) before merging. Requires every `*-gate` job and `semantic-pr`, read
+  from the workflows on the default branch: put a job that must pass in a gate's
+  `needs:`. Public repos use classic branch protection. Private repos on the
+  Free plan get neither classic protection nor rulesets, so nothing is enforced
+  on them.
 - **`security sync`** — Dependabot alerts (all repos; security-update PRs are
   turned off) + (public repos) secret scanning, private vulnerability
   reporting, CodeQL default setup.

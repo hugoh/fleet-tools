@@ -786,7 +786,6 @@ async def cmd_protection_sync(args: argparse.Namespace) -> int:
             owner,
             args.dry_run,
             clear_stale_checks=getattr(args, "clear_stale_checks", False),
-            adopt_renamed_checks=getattr(args, "adopt_renamed_checks", False),
             audit=audits,
             ignored_checks=default_required_check_ignore(),
             verbose=args.verbose,
@@ -829,8 +828,8 @@ async def cmd_protection_sync(args: argparse.Namespace) -> int:
     summary = []
     if attention := _tagged(results, Tag.ATTENTION):
         summary.append(f"Needs manual attention: {' '.join(attention)}")
-    if renames := _tagged(results, Tag.RENAME_CANDIDATE):
-        summary.append(f"Candidates for --adopt-renamed-checks: {' '.join(renames)}")
+    if no_gate := _tagged(results, Tag.NO_GATE):
+        summary.append(f"No gate job, checks left as they are: {' '.join(no_gate)}")
     if removed := _tagged(unprotect_results, Tag.UNPROTECTED):
         verb = "Would remove" if args.dry_run else "Removed"
         summary.append(f"{verb} protection (excluded): {' '.join(removed)}")
@@ -1817,19 +1816,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--clear-stale-checks",
         action="store_true",
         help=(
-            "drop required status checks for a repo whose recent PRs yield no "
-            "sampleable check runs (default: keep the existing ones)"
-        ),
-    )
-    protection_sync.add_argument(
-        "-a",
-        "--adopt-renamed-checks",
-        action="store_true",
-        help=(
-            "when a required check looks renamed on an open PR (e.g. "
-            "'test / Tests' -> 'Tests'), adopt the sampled name instead of "
-            "keeping the old one, even before the rename lands on the default "
-            "branch (default: keep the old name until the base branch confirms)"
+            "drop the required status checks of a repo whose workflows have no "
+            "gate job (default: keep the existing ones)"
         ),
     )
     protection_sync.set_defaults(func=cmd_protection_sync)

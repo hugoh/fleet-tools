@@ -819,24 +819,22 @@ def _stub_cmd_protection_sync(monkeypatch, *, results=()):
     return seen
 
 
-async def test_cmd_protection_sync_lists_adopt_renamed_checks_candidates(
-    monkeypatch, capsys
-):
+async def test_cmd_protection_sync_lists_repos_without_a_gate(monkeypatch, capsys):
     _stub_cmd_protection_sync(
         monkeypatch,
         results=[
             repo_admin.RepoResult(
                 REPO,
-                "repo: kept test / Tests over sampled Tests",
+                "repo: no gate job",
                 Status.LIMITED_UNCHANGED,
-                tag=protection.Tag.RENAME_CANDIDATE,
+                tag=protection.Tag.NO_GATE,
             )
         ],
     )
     args = argparse.Namespace(repos=[], skip=None, dry_run=True, verbose=False)
     await repo_admin.cmd_protection_sync(args)
     out = capsys.readouterr().out
-    assert "Candidates for --adopt-renamed-checks" in out
+    assert "No gate job, checks left as they are" in out
     assert out.rstrip().endswith(": repo")
     assert "Would be" not in out
 
@@ -1081,9 +1079,9 @@ def test_sync_subcommand_is_registered_in_parser():
 
 def test_short_flags_match_long_flags():
     parse = repo_admin.build_parser().parse_args
-    a = parse(["protection", "sync", "-n", "-v", "-s", "x", "-c", "-a"])
+    a = parse(["protection", "sync", "-n", "-v", "-s", "x", "-c"])
     assert (a.dry_run, a.verbose, a.skip) == (True, True, "x")
-    assert a.clear_stale_checks and a.adopt_renamed_checks
+    assert a.clear_stale_checks
     assert parse(["pages", "sync", "-e"]).enable is True
     assert parse(["pages", "config", "-d", "larve.net"]).domain == "larve.net"
     assert parse(["secrets", "sync", "-S", "a"]).secret == "a"

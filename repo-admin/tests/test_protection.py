@@ -10,10 +10,6 @@ from lib import GhError, Status
 # ---------------------------------------------------------------------------
 
 
-def _check_runs_response(runs):
-    return {"check_runs": runs}
-
-
 def _run(name, conclusion, app_slug="github-actions", suite=1):
     return {
         "name": name,
@@ -21,466 +17,6 @@ def _run(name, conclusion, app_slug="github-actions", suite=1):
         "app": {"slug": app_slug},
         "check_suite": {"id": suite},
     }
-
-
-def _patch_own_suites(monkeypatch, suite_ids):
-    async def fake(owner, name, sha):
-        return set(suite_ids)
-
-    monkeypatch.setattr(protection, "_own_workflow_check_suite_ids", fake)
-
-
-async def test_check_run_contexts_excludes_third_party_apps(monkeypatch):
-    async def fake_api_json(*a, **k):
-        return _check_runs_response(
-            [
-                _run("goci / goci", "success"),
-                _run("DeepSource: Analysis", "success", app_slug="deepsource-io"),
-            ]
-        )
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    assert await protection._check_run_contexts("hugoh", "repo", ["sha"]) == [
-        "goci / goci"
-    ]
-
-
-async def test_check_run_contexts_excludes_github_managed_setup_checks(monkeypatch):
-    async def fake_api_json(method, path, **kwargs):
-        if path.endswith("/check-runs"):
-            return _check_runs_response(
-                [
-                    _run("lint", "success", suite=10),
-                    _run("Analyze (python)", "success", suite=20),
-                    _run("Analyze (actions)", "success", suite=20),
-                    _run("github-advanced-security", "failure", suite=30),
-                ]
-            )
-        if path.endswith("/actions/runs"):
-            return {
-                "workflow_runs": [
-                    {"check_suite_id": 10, "path": ".github/workflows/hk.yml"},
-                    {
-                        "check_suite_id": 20,
-                        "path": "dynamic/github-code-scanning/codeql",
-                    },
-                    {
-                        "check_suite_id": 30,
-                        "path": "dynamic/agents/github-advanced-security",
-                    },
-                ]
-            }
-        raise AssertionError(path)
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    assert await protection._check_run_contexts("hugoh", "repo", ["sha"]) == ["lint"]
-
-
-async def test_own_workflow_check_suite_ids_keeps_only_repo_workflow_paths(monkeypatch):
-    async def fake_api_json(method, path, **kwargs):
-        return {
-            "workflow_runs": [
-                {"check_suite_id": 10, "path": ".github/workflows/hk.yml"},
-                {"check_suite_id": 20, "path": "dynamic/github-code-scanning/codeql"},
-            ]
-        }
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    assert await protection._own_workflow_check_suite_ids("hugoh", "repo", "sha") == {
-        10
-    }
-
-
-async def test_check_run_contexts_replaces_skip_artifact_with_composite_alias(
-    monkeypatch,
-):
-    responses = {
-        "sha1": _check_runs_response(
-            [_run("hk / hk", "failure"), _run("release", "skipped")]
-        ),
-        "sha2": _check_runs_response(
-            [_run("hk / hk", "success"), _run("release / release", "success")]
-        ),
-    }
-
-    async def fake_api_json(method, path, **kwargs):
-        sha = path.rsplit("/", 2)[1]
-        return responses[sha]
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts("hugoh", "repo", ["sha1", "sha2"])
-    assert contexts == ["hk / hk", "release / release"]
-
-
-async def test_check_run_contexts_keeps_legitimately_skipped_check(monkeypatch):
-    responses = {
-        "sha1": _check_runs_response(
-            [_run("hk / hk", "success"), _run("pages", "skipped")]
-        ),
-    }
-
-    async def fake_api_json(method, path, **k):
-        return responses["sha1"]
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts("hugoh", "repo", ["sha1"])
-    assert contexts == ["hk / hk", "pages"]
-
-
-async def test_check_run_contexts_collapses_matrix_legs_when_gate_present(monkeypatch):
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response(
-            [
-                _run("hk / hk", "success"),
-                _run("jj / gate", "success"),
-                _run("jj / versions", "success"),
-                _run("jj / test (0.42)", "success"),
-                _run("jj / test (0.43)", "success"),
-            ]
-        )
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts("hugoh", "repo", ["sha1"])
-    assert contexts == ["hk / hk", "jj / gate", "jj / versions"]
-
-
-async def test_check_run_contexts_skips_head_with_in_progress_runs(monkeypatch):
-    by_sha = {
-        "busy": [_run("anodizer (ubuntu-latest)", None), _run("test", "success")],
-        "done": [_run("cross-gate", "success"), _run("test", "success")],
-    }
-
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response(by_sha[path.split("/commits/")[1].split("/")[0]])
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts("hugoh", "repo", ["busy", "done"])
-    assert contexts == ["cross-gate", "test"]
-
-
-async def test_check_run_contexts_drops_jobs_covered_by_a_needs_gate(monkeypatch):
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response(
-            [
-                _run("cross-gate", "success"),
-                _run("changes", "success"),
-                _run("anodizer (ubuntu-latest)", "success"),
-                _run("anodizer (macos-latest)", "success"),
-                _run("test", "success"),
-            ]
-        )
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts(
-        "hugoh", "repo", ["sha"], gate_covered_jobs={"changes", "anodizer"}
-    )
-    assert contexts == ["cross-gate", "test"]
-
-
-async def test_check_run_contexts_keeps_covered_jobs_when_gate_not_sampled(monkeypatch):
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response([_run("changes", "success")])
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts(
-        "hugoh", "repo", ["sha"], gate_covered_jobs={"changes"}
-    )
-    assert contexts == ["changes"]
-
-
-async def test_gate_covered_jobs_reads_needs_and_strips_matrix_suffix(monkeypatch):
-    async def fake_docs(owner, name, ref):
-        return [
-            {
-                "jobs": {
-                    "changes": {},
-                    "anodizer": {"name": "anodizer (${{ matrix.os }})"},
-                    "cross-gate": {"needs": ["changes", "anodizer"]},
-                    "test": {},
-                }
-            }
-        ]
-
-    assert protection._gate_covered_jobs(await fake_docs("o", "r", "main")) == {
-        "changes",
-        "anodizer",
-    }
-
-
-async def test_check_run_contexts_drops_push_only_jobs(monkeypatch):
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response(
-            [
-                _run("test", "success"),
-                _run("tag", "skipped"),
-                _run("build (${{ matrix.os }})", "skipped"),
-                _run("release", "skipped"),
-            ]
-        )
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts(
-        "hugoh", "repo", ["sha"], push_only_jobs={"tag", "build", "release"}
-    )
-    assert contexts == ["test"]
-
-
-async def test_check_run_contexts_does_not_alias_push_only_jobs_to_older_prs(
-    monkeypatch,
-):
-    by_sha = {
-        "gated": [
-            _run("ci-gate", "success"),
-            _run("site / build", "success"),
-            _run("pages", "skipped"),
-        ],
-        "standalone": [
-            _run("ci-gate", "success"),
-            _run("pages / build", "success"),
-            _run("pages / deploy", "skipped"),
-        ],
-    }
-
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response(by_sha[path.split("/commits/")[1].split("/")[0]])
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts(
-        "hugoh",
-        "repo",
-        ["gated", "standalone"],
-        gate_covered_jobs={"site"},
-        push_only_jobs={"pages"},
-    )
-    assert contexts == ["ci-gate"]
-
-
-async def test_push_only_jobs_follows_event_if_and_needs(monkeypatch):
-    async def fake_docs(owner, name, ref):
-        return [
-            {
-                "jobs": {
-                    "test": {},
-                    "tag": {
-                        "if": "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-                    },
-                    "build": {"name": "build (${{ matrix.os }})", "needs": "tag"},
-                    "release": {"needs": ["tag", "build"]},
-                    "mixed": {"if": "github.event_name == 'pull_request' || push"},
-                    "filtered": {
-                        "if": "needs.changes.outputs.links == 'true' || github.event_name == 'workflow_dispatch'"
-                    },
-                    "filtered-gate": {"needs": ["filtered"]},
-                }
-            }
-        ]
-
-    assert protection._push_only_jobs(await fake_docs("o", "r", "main")) == {
-        "tag",
-        "build",
-        "release",
-    }
-
-
-@pytest.mark.parametrize(
-    ("condition", "expected"),
-    [
-        ("github.event_name == 'push'", True),
-        ("${{ github.event_name == 'push' }}", True),
-        ("event_name == 'schedule' || github.event_name == 'workflow_dispatch'", True),
-        ("github.event_name == 'push' && needs.a.result == 'success'", True),
-        ("github.event_name != 'pull_request'", True),
-        ("${{ github.event_name != 'pull_request' }}", True),
-        ("github.event_name != 'pull_request' && needs.a.result == 'success'", True),
-        ("github.event_name != 'push'", False),
-        ("github.event_name != 'pull_request' || x", False),
-        ("github.event_name == 'push' || x", False),
-        ("needs.a.outputs.b == 'true' || github.event_name == 'push'", False),
-        ("github.event_name == 'pull_request' || github.event_name == 'push'", False),
-        ("(github.event_name == 'push')", False),
-        ("always()", False),
-    ],
-)
-def test_never_runs_on_pull_request(condition, expected):
-    assert protection._never_runs_on_pull_request(condition) is expected
-
-
-@pytest.mark.parametrize(
-    ("condition", "never"),
-    [
-        (
-            (
-                "!cancelled() && github.event_name != 'pull_request'"
-                " && (github.ref == 'refs/heads/main' || inputs.dry-run)"
-            ),
-            True,
-        ),
-        (
-            (
-                "github.event_name == 'push' && contains(github.ref, '(')"
-                " || github.event_name == 'schedule'"
-            ),
-            True,
-        ),
-        ("(github.event_name == 'push' || inputs.x) && inputs.y", False),
-        ("github.event_name == 'push' || (inputs.x && inputs.y)", False),
-    ],
-)
-def test_never_runs_on_pull_request_respects_parentheses(condition, never):
-    assert protection._never_runs_on_pull_request(condition) is never
-
-
-async def test_push_only_jobs_keeps_job_conditioned_on_needs_outputs(monkeypatch):
-    async def fake_docs(owner, name, ref):
-        return [
-            {
-                "jobs": {
-                    "lychee": {
-                        "needs": ["changes"],
-                        "if": "needs.changes.outputs.links == 'true' || github.event_name == 'workflow_dispatch'",
-                    }
-                }
-            }
-        ]
-
-    assert protection._push_only_jobs(await fake_docs("o", "r", "main")) == set()
-
-
-async def test_path_filtered_gate_workflow_requires_only_the_gate(monkeypatch):
-    async def fake_docs(owner, name, ref):
-        return [
-            {
-                "jobs": {
-                    "changes": {},
-                    "lychee": {
-                        "needs": ["changes"],
-                        "if": "needs.changes.outputs.links == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
-                    },
-                    "lychee-gate": {"if": "always()", "needs": ["changes", "lychee"]},
-                }
-            }
-        ]
-
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response(
-            [
-                _run("lychee-gate", "success"),
-                _run("lychee", "skipped"),
-                _run("changes", "success"),
-                _run("hk / lint", "success"),
-            ]
-        )
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    docs = await fake_docs("o", "r", "main")
-    contexts = await protection._check_run_contexts(
-        "hugoh",
-        "repo",
-        ["sha"],
-        gate_covered_jobs=protection._gate_covered_jobs(docs),
-        push_only_jobs=protection._push_only_jobs(docs),
-    )
-    assert contexts == ["hk / lint", "lychee-gate"]
-
-
-async def test_check_run_contexts_keeps_matrix_legs_without_gate(monkeypatch):
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response(
-            [
-                _run("test (0.42)", "success"),
-                _run("test (0.43)", "success"),
-            ]
-        )
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts("hugoh", "repo", ["sha1"])
-    assert contexts == ["test (0.42)", "test (0.43)"]
-
-
-async def test_check_run_contexts_collapses_local_matrix_with_named_gate(monkeypatch):
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response(
-            [
-                _run("git-gate", "success"),
-                _run("git (ubuntu-24.04)", "success"),
-                _run("git (ubuntu-22.04)", "success"),
-            ]
-        )
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts("hugoh", "repo", ["sha1"])
-    assert contexts == ["git-gate"]
-
-
-async def test_check_run_contexts_drops_conditional_reusable_checks_shadowed_by_wrapper_gate(
-    monkeypatch,
-):
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response(
-            [
-                _run("jj-gate", "success"),
-                _run("jj / gate", "success"),
-                _run("jj / versions", "success"),
-                _run("hk / hk", "success"),
-            ]
-        )
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    _patch_own_suites(monkeypatch, [1])
-    contexts = await protection._check_run_contexts("hugoh", "repo", ["sha1"])
-    assert contexts == ["hk / hk", "jj-gate"]
-
-
-def test_drop_shadowed_by_wrapper_gate_drops_bare_skipped_caller_job():
-    assert protection._drop_shadowed_by_wrapper_gate(
-        {"git", "git-gate", "git / gate", "jj-gate", "hk / hk"}
-    ) == {"git-gate", "jj-gate", "hk / hk"}
-
-
-def test_collapse_matrix_legs_drops_prefixed_legs_covered_by_gate():
-    assert protection._collapse_matrix_legs(
-        {"jj / gate", "jj / test (0.42)", "jj / test (0.43)"}
-    ) == {"jj / gate"}
-
-
-def test_collapse_matrix_legs_handles_nested_reusable_workflow_prefix():
-    assert protection._collapse_matrix_legs(
-        {"compat / jj / gate", "compat / jj / test (0.42)"}
-    ) == {"compat / jj / gate"}
-
-
-def test_collapse_matrix_legs_matches_unprefixed_job_named_gate():
-    assert protection._collapse_matrix_legs(
-        {"git-gate", "git (ubuntu-24.04)", "git (ubuntu-22.04)"}
-    ) == {"git-gate"}
-
-
-def test_collapse_matrix_legs_keeps_legs_without_a_gate():
-    legs = {"test (0.42)", "test (0.43)"}
-    assert protection._collapse_matrix_legs(set(legs)) == legs
-
-
-def test_collapse_matrix_legs_keeps_the_generator_and_plain_checks():
-    assert protection._collapse_matrix_legs(
-        {"jj / gate", "jj / versions", "jj / test (0.42)", "hk / hk"}
-    ) == {"jj / gate", "jj / versions", "hk / hk"}
-
-
-def test_collapse_matrix_legs_matches_gate_only_within_the_same_prefix():
-    contexts = {"gate", "jj / test (0.42)"}
-    assert protection._collapse_matrix_legs(set(contexts)) == contexts
 
 
 def _protection_state(*, contexts=("build", "test"), **overrides):
@@ -546,26 +82,12 @@ def _branch_protection_worker(
     clear_stale_checks=False,
     repo_rulesets=(),
     org_rulesets=(),
-    base_checks=(),
-    adopt_renamed_checks=False,
+    reported=(),
     ignored_checks=None,
     verbose=False,
 ):
     async def fake_shas(owner, name):
         return list(shas)
-
-    async def fake_base_checks(owner, name, default_branch):
-        return set(base_checks)
-
-    async def fake_contexts(
-        owner,
-        name,
-        shas,
-        own_reusable_job_prefixes=None,
-        gate_covered_jobs=None,
-        push_only_jobs=None,
-    ):
-        return list(contexts)
 
     if current is not None:
 
@@ -587,20 +109,22 @@ def _branch_protection_worker(
     async def fake_docs(owner, name, ref):
         return []
 
+    async def fake_check_runs(owner, name, sha):
+        return [_run(check, "success") for check in reported]
+
     async def fake_rulesets(owner, name, default_branch):
         return list(repo_rulesets), list(org_rulesets)
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
-    monkeypatch.setattr(protection, "_check_run_contexts", fake_contexts)
+    monkeypatch.setattr(protection, "required_checks", lambda docs: list(contexts))
     monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
     monkeypatch.setattr(protection, "_matching_rulesets", fake_rulesets)
-    monkeypatch.setattr(protection, "_base_branch_check_names", fake_base_checks)
+    monkeypatch.setattr(protection, "_github_actions_check_runs", fake_check_runs)
     monkeypatch.setattr(protection, "api_raw", fake_api_raw)
     worker = protection.make_branch_protection_worker(
         owner="hugoh",
         dry_run=dry_run,
         clear_stale_checks=clear_stale_checks,
-        adopt_renamed_checks=adopt_renamed_checks,
         ignored_checks=ignored_checks,
         verbose=verbose,
     )
@@ -611,17 +135,7 @@ async def test_branch_protection_worker_dry_run_ok_when_no_prs(monkeypatch):
     worker = _branch_protection_worker(monkeypatch, dry_run=True, status_code=404)
     result = await worker(REPO)
     assert result.status == Status.OK
-    assert result.line == f"{'repo':<30} would protect: baseline settings; no PRs yet"
-
-
-async def test_branch_protection_worker_dry_run_ok_when_no_check_runs(monkeypatch):
-    worker = _branch_protection_worker(
-        monkeypatch, dry_run=True, shas=["sha"], status_code=404
-    )
-    result = await worker(REPO)
-    assert result.status == Status.OK
-    assert "no checks on latest PR" in result.line
-    assert "sha" not in result.line
+    assert result.line == f"{'repo':<30} would protect: baseline settings; no gate job"
 
 
 async def test_branch_protection_worker_apply_ok_when_no_prs_yet(monkeypatch):
@@ -640,7 +154,7 @@ async def test_branch_protection_worker_apply_ok_when_no_prs_yet(monkeypatch):
     result = await worker(REPO)
     assert result.status == Status.OK
     assert result.tag is None
-    assert result.line == f"{'repo':<30} protected: baseline settings; no PRs yet"
+    assert result.line == f"{'repo':<30} protected: baseline settings; no gate job"
     assert "PUT" in calls
 
 
@@ -786,7 +300,6 @@ async def test_branch_protection_worker_apply_keeps_stale_checks_without_put(
     )
     result = await worker(REPO)
     assert result.status == Status.LIMITED_UNCHANGED
-    assert result.tag is None
     assert "PUT" not in calls
 
 
@@ -801,205 +314,7 @@ async def test_branch_protection_worker_clears_stale_checks_when_opted_in(monkey
     )
     result = await worker(REPO)
     assert result.status == Status.OK
-    assert (
-        result.line
-        == f"{'repo':<30} would update: -check, -lychee; no checks on latest PR"
-    )
-
-
-def test_reconcile_reusable_prefix_keeps_existing_spelling():
-    assert protection._reconcile_reusable_prefix(["lint"], ["hk / lint"]) == [
-        "hk / lint"
-    ]
-    assert protection._reconcile_reusable_prefix(["hk / lint"], ["lint"]) == ["lint"]
-
-
-def test_reconcile_reusable_prefix_does_not_touch_unrelated_contexts():
-    assert protection._reconcile_reusable_prefix(["hk / lint", "e2e"], ["check"]) == [
-        "e2e",
-        "hk / lint",
-    ]
-    assert protection._reconcile_reusable_prefix([], ["hk / lint"]) == []
-
-
-def test_reconcile_reusable_prefix_does_not_guess_on_ambiguous_match():
-    # Two existing checks both end in " / test" -- picking either would
-    # silently and arbitrarily bind "test" to the wrong required check.
-    # Treat it as unmatched and keep the sampled spelling.
-    assert protection._reconcile_reusable_prefix(
-        ["test"], ["backend / test", "frontend / test"]
-    ) == ["test"]
-
-
-def test_reconcile_reusable_prefix_does_not_guess_on_ambiguous_match_reverse():
-    # "ci / build / test" ambiguously matches both "build / test" and "test"
-    # as prefix-stripped existing forms -- same ambiguity, other direction.
-    assert protection._reconcile_reusable_prefix(
-        ["ci / build / test"], ["build / test", "test"]
-    ) == ["ci / build / test"]
-
-
-def test_reconcile_reusable_prefix_honours_sample_when_base_branch_renamed():
-    # `main` runs report bare `Tests`; the required gate still names the old
-    # `test / Tests`. That's a rename, not per-run flakiness -- take the sample.
-    assert protection._reconcile_reusable_prefix(
-        ["Tests"], ["test / Tests"], base_branch_checks={"Tests"}
-    ) == ["Tests"]
-
-
-def test_reconcile_reusable_prefix_keeps_existing_when_base_branch_confirms_it():
-    # `main` still reports the prefixed `hk / lint`, so the bare `lint` on the
-    # PR is the known cross-run inconsistency -- keep the existing spelling.
-    assert protection._reconcile_reusable_prefix(
-        ["lint"], ["hk / lint"], base_branch_checks={"hk / lint"}
-    ) == ["hk / lint"]
-
-
-def test_reconcile_reusable_prefix_keeps_existing_when_base_branch_inconclusive():
-    assert protection._reconcile_reusable_prefix(
-        ["lint"], ["hk / lint"], base_branch_checks=set()
-    ) == ["hk / lint"]
-
-
-async def test_base_branch_check_names_collects_github_actions_run_names(monkeypatch):
-    async def fake_api_json(method, path, **kwargs):
-        assert kwargs["params"]["sha"] == "main"
-        return [{"sha": "c1"}, {"sha": "c2"}]
-
-    async def fake_runs(owner, name, sha):
-        return {
-            "c1": [_run("Tests", "success")],
-            "c2": [_run("check / lint", "success")],
-        }[sha]
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-    monkeypatch.setattr(protection, "_github_actions_check_runs", fake_runs)
-    assert await protection._base_branch_check_names("hugoh", "repo", "main") == {
-        "Tests",
-        "check / lint",
-    }
-
-
-def test_reconcile_reusable_prefix_prefer_sampled_overrides_heuristic():
-    assert protection._reconcile_reusable_prefix(
-        ["Tests"], ["test / Tests"], prefer_sampled=True
-    ) == ["Tests"]
-
-
-async def test_branch_protection_worker_adopts_renamed_gate_confirmed_by_base_branch(
-    monkeypatch,
-):
-    worker, calls = _branch_protection_worker(
-        monkeypatch,
-        dry_run=False,
-        shas=["prsha"],
-        contexts=["Tests"],
-        current=_protection_state(contexts=["test / Tests"]),
-        base_checks=["Tests"],
-        track_calls=True,
-    )
-    result = await worker(REPO)
-    assert result.status == Status.OK
-    assert "updated: +Tests, -test / Tests" in result.line
-    assert "PUT" in calls
-
-
-async def test_branch_protection_worker_adopt_renamed_checks_flag_breaks_deadlock(
-    monkeypatch,
-):
-    # The rename lives only on the open PR; `main` still reports `test / Tests`,
-    # so the base-branch check can't confirm it. --adopt-renamed-checks trusts
-    # the PR sample and swaps the gate anyway.
-    worker, calls = _branch_protection_worker(
-        monkeypatch,
-        dry_run=False,
-        shas=["prsha"],
-        contexts=["Tests"],
-        current=_protection_state(contexts=["test / Tests"]),
-        base_checks=["test / Tests"],
-        adopt_renamed_checks=True,
-        track_calls=True,
-    )
-    result = await worker(REPO)
-    assert result.status == Status.OK
-    assert "updated: +Tests, -test / Tests" in result.line
-    assert "PUT" in calls
-
-
-async def test_branch_protection_worker_adopt_renamed_checks_keeps_live_push_only_checks(
-    monkeypatch,
-):
-    # `pages` never runs on a PR so the sample lacks it, but `main` still
-    # reports it: adopting a rename must not drop a gate that is still live.
-    worker = _branch_protection_worker(
-        monkeypatch,
-        dry_run=True,
-        shas=["prsha"],
-        contexts=["Tests"],
-        current=_protection_state(contexts=["test / Tests", "pages"]),
-        base_checks=["test / Tests", "pages"],
-        adopt_renamed_checks=True,
-    )
-    result = await worker(REPO)
-    assert "+Tests" in result.line
-    assert "-test / Tests" in result.line
-    assert "pages" not in result.line
-
-
-async def test_branch_protection_worker_adopt_renamed_checks_drops_dead_unmatched_check(
-    monkeypatch,
-):
-    worker = _branch_protection_worker(
-        monkeypatch,
-        dry_run=True,
-        shas=["prsha"],
-        contexts=["Tests"],
-        current=_protection_state(contexts=["test / Tests", "retired"]),
-        base_checks=["test / Tests"],
-        adopt_renamed_checks=True,
-    )
-    result = await worker(REPO)
-    assert "+Tests" in result.line
-    assert "-retired" in result.line
-
-
-async def test_branch_protection_worker_without_flag_keeps_stale_gate_on_deadlock(
-    monkeypatch,
-):
-    worker, calls = _branch_protection_worker(
-        monkeypatch,
-        dry_run=True,
-        shas=["prsha"],
-        contexts=["Tests"],
-        current=_protection_state(contexts=["test / Tests"]),
-        base_checks=["test / Tests"],
-        track_calls=True,
-    )
-    result = await worker(REPO)
-    assert "PUT" not in calls
-    assert "kept test / Tests, PR shows Tests" in result.line
-    assert "--adopt-renamed-checks" in result.line
-    assert result.tag == protection.Tag.RENAME_CANDIDATE
-
-
-async def test_branch_protection_worker_keeps_existing_check_name_on_prefix_flip(
-    monkeypatch,
-):
-    # main reports `hk / lint` (a reusable-workflow check); the latest PR's run
-    # happened to report bare `lint` -- a GitHub cross-run naming inconsistency.
-    # The gate must stay on `hk / lint` or it strands pending forever.
-    worker, calls = _branch_protection_worker(
-        monkeypatch,
-        dry_run=True,
-        shas=["eba79c"],
-        contexts=["lint"],
-        current=_protection_state(contexts=["hk / lint"]),
-        track_calls=True,
-    )
-    result = await worker(REPO)
-    assert result.status == Status.LIMITED_UNCHANGED
-    assert "PUT" not in calls
-    assert "kept hk / lint, PR shows lint" in result.line
+    assert result.line == f"{'repo':<30} would update: -check, -lychee; no gate job"
 
 
 async def test_branch_protection_worker_apply_unchanged_when_already_protected(
@@ -1045,6 +360,71 @@ async def test_branch_protection_worker_apply_ok_when_updating_from_stale_state(
 # whatever protection it already has in place forever, since nothing else
 # ever calls the API to remove it.
 # ---------------------------------------------------------------------------
+
+
+async def test_a_repo_without_pull_requests_gets_its_gate_required(monkeypatch):
+    worker = _branch_protection_worker(
+        monkeypatch, dry_run=True, contexts=["ci-gate"], status_code=404
+    )
+    result = await worker(REPO)
+    assert result.status == Status.OK
+    assert result.line.endswith("would protect: +ci-gate")
+
+
+async def test_a_check_no_recent_pull_request_reported_is_held_back(monkeypatch):
+    worker = _branch_protection_worker(
+        monkeypatch,
+        dry_run=True,
+        contexts=["ci-gate"],
+        shas=["old"],
+        reported=["hk / lint"],
+        current=_protection_state(contexts=["hk / lint"]),
+    )
+    result = await worker(REPO)
+    assert result.status == Status.LIMITED_UNCHANGED
+    assert "1 required check; held back ci-gate" in result.line
+
+
+async def test_a_reported_gate_replaces_the_checks_required_before(monkeypatch):
+    worker = _branch_protection_worker(
+        monkeypatch,
+        dry_run=True,
+        contexts=["ci-gate"],
+        shas=["new"],
+        reported=["hk / lint", "ci-gate"],
+        current=_protection_state(contexts=["hk / lint", "release / release"]),
+    )
+    result = await worker(REPO)
+    assert result.status == Status.OK
+    assert "+ci-gate, -hk / lint, -release / release" in result.line
+
+
+async def test_pull_requests_whose_check_runs_expired_hold_nothing_back(monkeypatch):
+    worker = _branch_protection_worker(
+        monkeypatch, dry_run=True, contexts=["ci-gate"], shas=["old"], status_code=404
+    )
+    assert "+ci-gate" in (await worker(REPO)).line
+
+
+async def test_checks_kept_without_a_gate_are_tagged(monkeypatch):
+    worker = _branch_protection_worker(
+        monkeypatch, dry_run=True, current=_protection_state(contexts=["hk / lint"])
+    )
+    assert (await worker(REPO)).tag is protection.Tag.NO_GATE
+
+
+async def test_only_github_actions_check_runs_count_as_reported(monkeypatch):
+    async def fake_api_json(method, path, **k):
+        return {
+            "check_runs": [
+                _run("ci-gate", "success"),
+                _run("Codecov", "success", app_slug="codecov"),
+            ]
+        }
+
+    monkeypatch.setattr(protection, "api_json", fake_api_json)
+    runs = await protection._github_actions_check_runs("hugoh", "repo", "sha")
+    assert [run["name"] for run in runs] == ["ci-gate"]
 
 
 def _branch_unprotect_worker(monkeypatch, *, dry_run, status_code, track_calls=False):
@@ -1096,75 +476,6 @@ async def test_branch_unprotect_worker_already_unprotected_is_unchanged(monkeypa
 # ---------------------------------------------------------------------------
 # protection sync -- reusable-workflow recognition (signal 2)
 # ---------------------------------------------------------------------------
-
-
-def _patch_hk_lint_check_run(monkeypatch):
-    async def fake_api_json(method, path, **kwargs):
-        if path.endswith("/check-runs"):
-            return _check_runs_response([_run("hk / lint", "success", suite=999)])
-        if path.endswith("/actions/runs"):
-            return {
-                "workflow_runs": [
-                    {
-                        "check_suite_id": 999,
-                        "path": "hugoh/gh-workflows/.github/workflows/hk.yml@abc",
-                    }
-                ]
-            }
-        raise AssertionError(path)
-
-    monkeypatch.setattr(protection, "api_json", fake_api_json)
-
-
-async def test_check_run_contexts_keeps_reusable_workflow_check_by_job_prefix(
-    monkeypatch,
-):
-    _patch_hk_lint_check_run(monkeypatch)
-    contexts = await protection._check_run_contexts("hugoh", "repo", ["sha"], {"hk"})
-    assert contexts == ["hk / lint"]
-
-
-async def test_check_run_contexts_drops_reusable_check_without_prefix(monkeypatch):
-    """The exact C2 symptom: a `hk / lint` check whose check-suite maps to an
-    external child workflow run is dropped when the job prefix isn't known.
-    """
-    _patch_hk_lint_check_run(monkeypatch)
-    assert await protection._check_run_contexts("hugoh", "repo", ["sha"]) == []
-
-
-def test_own_reusable_check_matches_first_segment_and_matrix_leg():
-    assert protection._own_reusable_check("hk / lint", {"hk"}) is True
-    assert protection._own_reusable_check("hk / lint (3.12)", {"hk"}) is True
-    assert protection._own_reusable_check("a / b / c", {"a"}) is True
-    assert protection._own_reusable_check("hk", {"hk"}) is False
-    assert protection._own_reusable_check("Analyze (go)", {"hk"}) is False
-    assert protection._own_reusable_check("CodeQL", {"hk"}) is False
-
-
-async def test_workflow_docs_feed_reusable_job_prefixes(monkeypatch):
-    hk_yml = "jobs:\n  hk:\n    uses: hugoh/gh-workflows/.github/workflows/hk.yml@x\n"
-    ci_yml = (
-        "jobs:\n  build:\n    name: Build\n    runs-on: ubuntu-latest\n    steps: []\n"
-    )
-
-    async def fake_api_raw(method, path, **kwargs):
-        assert path.endswith("/contents/.github/workflows")
-        return _FakeResponseWithJson(
-            200,
-            [
-                {"name": "hk.yml", "type": "file"},
-                {"name": "ci.yml", "type": "file"},
-                {"name": "README.md", "type": "file"},
-            ],
-        )
-
-    async def fake_file_text(owner, repo, path, *, ref):
-        return hk_yml if path.endswith("hk.yml") else ci_yml
-
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
-    monkeypatch.setattr(protection, "file_text", fake_file_text)
-    docs = await protection._workflow_docs("hugoh", "repo", "main")
-    assert protection._own_reusable_job_prefixes(docs) == {"hk"}
 
 
 async def test_workflow_docs_skips_files_it_cannot_parse(monkeypatch):
@@ -1316,17 +627,7 @@ def test_checks_target_up_to_date_ruleset():
 
 def _patch_branch_protection_lookups(monkeypatch, *, contexts, matching_rulesets=()):
     async def fake_shas(owner, name):
-        return ["sha"]
-
-    async def fake_contexts(
-        owner,
-        name,
-        shas,
-        own_reusable_job_prefixes=None,
-        gate_covered_jobs=None,
-        push_only_jobs=None,
-    ):
-        return list(contexts)
+        return []
 
     async def fake_docs(owner, name, ref):
         return []
@@ -1335,7 +636,7 @@ def _patch_branch_protection_lookups(monkeypatch, *, contexts, matching_rulesets
         return list(matching_rulesets), []
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
-    monkeypatch.setattr(protection, "_check_run_contexts", fake_contexts)
+    monkeypatch.setattr(protection, "required_checks", lambda docs: list(contexts))
     monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
     monkeypatch.setattr(protection, "_matching_rulesets", fake_rulesets)
 
@@ -1605,18 +906,6 @@ async def test_ruleset_worker_dry_run_multiple_rulesets_is_tagged(monkeypatch):
     assert result.tag == protection.Tag.ATTENTION
 
 
-async def test_branch_protection_worker_dry_run_tags_rename_candidate(monkeypatch):
-    worker = _branch_protection_worker(
-        monkeypatch,
-        dry_run=True,
-        shas=["prsha"],
-        contexts=["lint"],
-        current=_protection_state(contexts=["hk / lint"]),
-    )
-    result = await worker(REPO)
-    assert result.tag == protection.Tag.RENAME_CANDIDATE
-
-
 async def test_branch_protection_worker_fetches_workflow_files_once(monkeypatch):
     fetches = []
 
@@ -1633,7 +922,7 @@ async def test_branch_protection_worker_fetches_workflow_files_once(monkeypatch)
     )
     monkeypatch.setattr(protection, "_workflow_docs", counting_docs)
     await worker(REPO)
-    assert fetches == ["sha"]
+    assert fetches == ["main"]
 
 
 async def test_branch_protection_worker_keeps_existing_checks_when_repo_has_no_prs(
@@ -1648,83 +937,8 @@ async def test_branch_protection_worker_keeps_existing_checks_when_repo_has_no_p
     )
     result = await worker(REPO)
     assert result.status == Status.LIMITED_UNCHANGED
-    assert "no PRs yet" in result.line
+    assert "no gate job" in result.line
     assert "PUT" not in calls
-
-
-def test_path_filtered_jobs_come_from_pull_request_paths():
-    docs = [
-        {
-            "name": "SwiftLint",
-            True: {"pull_request": {"paths": ["**.swift"]}, "push": {}},
-            "jobs": {"swiftlint": {"name": "SwiftLint"}},
-        },
-        {
-            "on": {"pull_request": {"paths-ignore": ["docs/**"]}},
-            "jobs": {"tests": {}},
-        },
-        {"on": {"pull_request": None}, "jobs": {"lint": {}}},
-        {"on": {"push": {"paths": ["x"]}}, "jobs": {"pages": {}}},
-    ]
-
-    assert protection._path_filtered_jobs(docs) == {"SwiftLint", "tests"}
-
-
-def test_keep_path_filtered_checks_retains_only_existing_filtered_ones():
-    kept = protection._keep_path_filtered_checks(
-        ["Tests", "check / lint"],
-        ["SwiftLint", "Tests", "gone", "hk / lint"],
-        {"SwiftLint", "hk"},
-    )
-
-    assert kept == ["SwiftLint", "Tests", "check / lint", "hk / lint"]
-
-
-def test_finalize_contexts_drops_reusable_caller_checks_covered_by_a_gate():
-    # `ci-gate` needs the `hk` caller job, whose check is reported as "hk / lint".
-    contexts = {"hk / lint", "ci-gate", "semantic-pr / semantic-pr"}
-    assert protection._finalize_contexts(contexts, {"hk"}, set()) == [
-        "ci-gate",
-        "semantic-pr / semantic-pr",
-    ]
-
-
-async def test_sample_contexts_reads_workflows_at_the_pr_head(monkeypatch):
-    # A migration PR adds `ci-gate` (covering `hk` and `link-check`) and makes
-    # `pages` push-only; the default branch has none of that yet.
-    refs = []
-    head_docs = [
-        {
-            "jobs": {
-                "hk": {"uses": "o/gh-workflows/.github/workflows/hk.yml@x"},
-                "link-check": {"uses": "./.github/workflows/link-check.yml"},
-                "ci-gate": {"needs": ["hk", "link-check"]},
-                "pages": {
-                    "needs": "ci-gate",
-                    "if": "github.event_name == 'push'",
-                    "uses": "./.github/workflows/pages.yml",
-                },
-            }
-        }
-    ]
-
-    async def fake_docs(owner, name, ref):
-        refs.append(ref)
-        return head_docs if ref == "headsha" else []
-
-    seen = {}
-
-    async def fake_contexts(owner, name, shas, prefixes, covered, push_only):
-        seen.update(shas=shas, covered=covered, push_only=push_only)
-        return ["ci-gate"]
-
-    monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
-    monkeypatch.setattr(protection, "_check_run_contexts", fake_contexts)
-    contexts, _ = await protection._sample_contexts("hugoh", REPO, ["headsha", "older"])
-    assert refs == ["headsha"]
-    assert contexts == ["ci-gate"]
-    assert seen["covered"] == {"hk", "link-check"}
-    assert seen["push_only"] == {"pages"}
 
 
 async def test_worker_records_the_audit_with_the_contexts_it_decided_on(monkeypatch):
@@ -1736,8 +950,8 @@ async def test_worker_records_the_audit_with_the_contexts_it_decided_on(monkeypa
 
     seen = {}
 
-    async def fake_audit(owner, repo, required):
-        seen["required"] = required
+    async def fake_audit(owner, repo, plan, ignored):
+        seen["required"] = plan.contexts
         return protection.RepoAudit(ungated=["release"])
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
@@ -1759,7 +973,7 @@ async def test_a_failing_audit_does_not_fail_the_sync(monkeypatch):
     async def fake_api_raw(method, *a, **k):
         return _FakeResponse(404) if method == "GET" else _FakeResponse(200)
 
-    async def broken_audit(owner, repo, required):
+    async def broken_audit(owner, repo, plan, ignored):
         raise protection.GhError("boom", status_code=500)
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
@@ -1850,26 +1064,26 @@ async def test_workflow_docs_fetches_files_concurrently(monkeypatch):
     assert tracked.peak == 3
 
 
-async def test_check_run_contexts_fetches_each_sha_concurrently(monkeypatch):
-    async def fake_api_json(method, path, **k):
-        return _check_runs_response([_run("test", "success")])
-
-    tracked = _Concurrency(fake_api_json)
-    monkeypatch.setattr(protection, "api_json", tracked)
-    _patch_own_suites(monkeypatch, [1])
-    await protection._check_run_contexts("hugoh", "repo", ["a", "b", "c"])
-    assert tracked.peak == 3
-
-
 async def test_audit_repo_reads_its_sources_concurrently(monkeypatch):
-    async def fake_docs(owner, name, ref):
-        return []
-
     async def fake_api_json(method, path, **k):
         return {"workflow_runs": [], "workflows": []}
 
     tracked = _Concurrency(fake_api_json)
-    monkeypatch.setattr(protection, "_workflow_docs", _Concurrency(fake_docs))
     monkeypatch.setattr(protection, "api_json", tracked)
-    await protection.audit_repo("hugoh", REPO, [])
+    plan = protection._Plan(REPO, protection.ChecksTarget(None), [], [])
+    await protection.audit_repo("hugoh", REPO, plan)
     assert tracked.peak == 2
+
+
+@pytest.mark.parametrize(("plan_gated", "unlisted"), [(True, []), (False, ["lint"])])
+async def test_jobs_outside_a_gate_are_only_reported_where_a_gate_can_be_required(
+    monkeypatch, plan_gated, unlisted
+):
+    async def fake_api_json(method, path, **k):
+        return {"workflow_runs": [], "workflows": []}
+
+    monkeypatch.setattr(protection, "api_json", fake_api_json)
+    docs = [{"on": "pull_request", "jobs": {"lint": {}}}]
+    target = protection.ChecksTarget(None)
+    plan = protection._Plan(REPO, target, [], [], docs, plan_gated=plan_gated)
+    assert (await protection.audit_repo("hugoh", REPO, plan)).unlisted == unlisted
