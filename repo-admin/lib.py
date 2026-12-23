@@ -171,7 +171,6 @@ BRANCH_PROTECTION_EXCLUDE_FILE = CONFIG_DIR / "branch-protection-exclude.yaml"
 REQUIRED_CHECK_IGNORE_FILE = CONFIG_DIR / "required-check-ignore.yaml"
 FORKS_INCLUDE_FILE = CONFIG_DIR / "forks-include.yaml"
 RELEASE_BYPASS_FILE = CONFIG_DIR / "release-bypass.yaml"
-RELEASE_TAGS_FILE = CONFIG_DIR / "release-tags.yaml"
 ENVIRONMENTS_FILE = CONFIG_DIR / "environments.yaml"
 FEATURES_FILE = CONFIG_DIR / "features.yaml"
 SECRETS_ENC_FILE = CONFIG_DIR / "secrets.enc.yaml"
@@ -244,24 +243,12 @@ def default_required_check_ignore() -> dict[str, set[str]]:
     return {repo: set(checks or []) for repo, checks in raw.items()}
 
 
-def _load_app_repos(path: Path) -> dict[str, int]:
-    """Repo -> GitHub App ID, from a file with one `app_id` and its `repos`."""
-    raw = _load_yaml(path) or {}
-    return {repo: raw["app_id"] for repo in raw.get("repos") or []}
-
-
 def default_release_apps() -> dict[str, int]:
     """Repo -> ID of the GitHub App allowed to push release commits to its
     default branch, read from release-bypass.yaml.
     """
-    return _load_app_repos(RELEASE_BYPASS_FILE)
-
-
-def default_tag_apps() -> dict[str, int]:
-    """Repo -> ID of the only GitHub App allowed to create its tags, read from
-    release-tags.yaml.
-    """
-    return _load_app_repos(RELEASE_TAGS_FILE)
+    raw = _load_yaml(RELEASE_BYPASS_FILE) or {}
+    return {repo: raw["app_id"] for repo in raw.get("repos") or []}
 
 
 ENVIRONMENT_KEYS = ("branches", "tags", "protected_branches", "reviewers")
