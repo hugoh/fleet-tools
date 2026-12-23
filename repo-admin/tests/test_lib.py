@@ -297,6 +297,36 @@ def test_load_secrets_rejects_non_list_spec(enc_file, monkeypatch):
         lib.load_secrets()
 
 
+def test_load_secrets_keeps_environments_as_written(enc_file, monkeypatch):
+    spec = [
+        {"repos": ["a"], "value": "v", "environment": ["release", "prerelease"]},
+        {"repos": ["a"], "value": "w", "environment": "test"},
+        {"repos": ["a"], "value": "x"},
+    ]
+    monkeypatch.setattr(lib, "_decrypt_enc", lambda path: {"NAME": spec})
+    assert lib.load_secrets() == {"NAME": spec}
+
+
+def test_load_secrets_rejects_a_repo_twice_in_one_environment(enc_file, monkeypatch):
+    spec = [
+        {"repos": ["a"], "value": "v", "environment": ["release", "prerelease"]},
+        {"repos": ["a"], "value": "w", "environment": "release"},
+    ]
+    monkeypatch.setattr(lib, "_decrypt_enc", lambda path: {"NAME": spec})
+    with pytest.raises(GhError, match="more than one binding"):
+        lib.load_secrets()
+
+
+@pytest.mark.parametrize("environment", [[], [1], {"release": True}])
+def test_load_secrets_rejects_a_malformed_environment(
+    enc_file, monkeypatch, environment
+):
+    spec = [{"repos": ["a"], "value": "v", "environment": environment}]
+    monkeypatch.setattr(lib, "_decrypt_enc", lambda path: {"NAME": spec})
+    with pytest.raises(GhError, match="environment"):
+        lib.load_secrets()
+
+
 def test_load_secrets_rejects_repo_in_two_bindings(enc_file, monkeypatch):
     enc_file.write_text("placeholder")
     dup = "N:\n  - repos: [r]\n    value: a\n  - repos: [r]\n    value: b\n"
