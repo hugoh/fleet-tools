@@ -27,9 +27,9 @@ Run from `fleet-tools/`:
 
 | File | Purpose | Notes |
 |---|---|---|
-| `.github/workflows/ci.yml` | lint / conventional-commit check, the `ci-gate` job and (with `--release`) tag + GitHub release | `hk` is a thin caller of `hugoh/gh-workflows/.github/workflows/hk.yml` (inputs: `pre-hk`, `apt-packages`, `fetch-depth`); `ci-gate` aggregates every job that must pass with [`re-actors/alls-green`](https://github.com/re-actors/alls-green); `release` is a thin caller of `hugoh/gh-workflows/.github/workflows/release.yml` (`hugoh/cog-bump` + `gh release create`) that `needs: ci-gate`; with `--pypi`, also a `publish-pypi` job (trusted publishing, see below); **omit the release job** if the repo isn't released |
+| `.github/workflows/ci.yml` | lint / conventional-commit check, the `ci-gate` job and (with `--release`) tag + GitHub release | `hk` is a thin caller of `hugoh/gh-workflows/.github/workflows/hk.yml` (main inputs: `pre-hk`, `apt-packages`, `fetch-depth`, `secret-scan`); `ci-gate` aggregates every job that must pass with [`re-actors/alls-green`](https://github.com/re-actors/alls-green); `release` is a thin caller of `hugoh/gh-workflows/.github/workflows/release.yml` (`hugoh/cog-bump` + `gh release create`) that `needs: ci-gate`; with `--pypi`, also `build-pypi` and `publish-pypi` jobs (trusted publishing, see below); **omit the release job** if the repo isn't released |
 | `.renovaterc.json` | dependency updates | `{"extends": ["github>hugoh/renovate-config"]}` — nothing else unless the repo needs an override |
-| `hk.pkl` | lint ruleset | `amends "package://github.com/hugoh/hk-config/..."` |
+| `hk.pkl` | lint ruleset | amends `jdx/hk`, imports `hugoh/hk-config` |
 | `mise.toml` | toolchain | repo-specific tools; `hk` line is Renovate-managed via hk-config's preset |
 | `cog.toml` | release tooling | not needed for a single-package repo — the reusable `release.yml` runs `hugoh/cog-bump`, which carries the canonical fleet `cog.toml`. A **monorepo** (like `fleet-tools` itself) keeps its own `cog.toml` with a `[monorepo.packages]` table and passes it via `cog-bump`'s `config:` input; see `fleet-tools`'s in-repo `ci.yml`. |
 
@@ -39,10 +39,10 @@ Once the repo exists with `.renovaterc.json` → `github>hugoh/renovate-config`:
 
 | What | Manager | Cadence |
 |---|---|---|
-| `mise.toml` tool versions | Renovate `mise` manager (built-in) | monthly, grouped |
-| `jdx/hk` + `hugoh/hk-config` in `hk.pkl`, `hk` line in `mise.toml` | `hk-config`'s regex managers (inherited via the preset) | debounced chain |
-| `uses:` pins in the workflow files | Renovate `github-actions` manager | monthly |
-| `hugoh/gh-workflows` (and `go-tools` / `spoon-tools`) pins | same, but a dedicated `renovate-config` rule | within a day, automerged |
+| `mise.toml` tool versions | Renovate `mise` manager (built-in) | weekly, grouped; majors monthly |
+| `jdx/hk` + `hugoh/hk-config` in `hk.pkl`, `hk` line in `mise.toml` | `hk-config`'s regex managers (inherited via the preset) | weekly, one PR for both, after a 7-day soak |
+| `uses:` pins in the workflow files | Renovate `github-actions` manager | weekly, in the same group; majors monthly |
+| `hugoh/*` pins (`gh-workflows`, `cog-bump`, ...) | same, but dedicated `renovate-config` rules | weekly (Wednesday before 5am), automerged |
 
 So a scaffolded repo is self-maintaining from day one. Structural changes to
 the templates don't propagate — a re-scaffold (`--force` on the affected
@@ -70,6 +70,10 @@ name: ci
 on:
   push: { branches: [main] }
   pull_request:
+  workflow_dispatch:       # only for released repos
+    inputs:
+      version: { type: string, default: "" }      # e.g. 2.0.0-rc.1
+      dry_run: { type: boolean, default: false }
 permissions: {}
 concurrency:
   group: ci-caller-${{ github.event.pull_request.number || github.ref }}
@@ -94,14 +98,21 @@ jobs:
           # allowed-skips: <jobs that may legitimately skip on a PR>
   release:                 # only for released repos
     needs: ci-gate
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     uses: hugoh/gh-workflows/.github/workflows/release.yml@<pinned-sha>
-    permissions: { contents: write }
+    # All three are required, even when no files are attached.
+    permissions: { contents: write, id-token: write, attestations: write }
+    with:
+      version: ${{ inputs.version || '' }}
+      dry-run: ${{ inputs.dry_run || false }}
 ```
 
 `protection sync` requires `ci-gate` instead of the jobs it lists (including
 the `hk / lint` check of a caller job), so adding a new CI job means adding it
 to `ci-gate`'s `needs`, not adding a required check by name.
+
+To cut a pre-release, run the workflow by hand on any branch with a `version`
+such as `2.0.0-rc.1`. Stable versions can only come from the default branch.
 
 ## Do NOT
 
@@ -110,9 +121,11 @@ to `ci-gate`'s `needs`, not adding a required check by name.
   silently ungated.
 - Put `ci-gate` behind a `uses:` (reusable workflow): its check name must stay
   the bare `ci-gate`.
-- Add `renovate/**` to any `push:` trigger. Renovate opens PRs and merges them
-  itself (`renovate-config` sets `platformAutomerge: false`); a `renovate/**`
-  push trigger just double-builds.
+- Add `renovate/**` to any `push:` trigger. Renovate opens a PR for every update
+  and CI already runs on it; a `renovate/**` push trigger just double-builds.
+- Leave a repo without a required status check. Renovate uses GitHub's
+  auto-merge (`platformAutomerge` is on by default), which merges as soon as
+  nothing required is pending.
 - Hand-write a workflow from scratch. Run `repo scaffold` (below), or for a
   bespoke case use the `setup` + `hk-check` composite actions and keep the
   standardized `on:` / `concurrency:` / `permissions:` header.
@@ -139,9 +152,11 @@ only with `--release`, Renovate rebases only on conflict), `--release`,
 
 ### Publishing to PyPI
 
-`--pypi` adds a `publish-pypi` job to `ci.yml` (runs after the tag is cut,
-with only `id-token: write`, in the `pypi` environment; `skip-existing` makes a
-re-run safe) and a `package-check` mise task that hk runs in CI: it builds the
+`--pypi` adds two jobs to `ci.yml`, run after the tag is cut: `build-pypi`
+builds the package with read-only access, and `publish-pypi` uploads the result
+with only `id-token: write`, in the `pypi` environment (`skip-existing` makes a
+re-run safe), so build dependencies never see the publishing token. It also adds
+a `package-check` mise task that hk runs in CI: it builds the
 sdist and wheel, runs `twine check --strict` and installs the wheel in a clean
 env. One-time manual setup, before the first release:
 

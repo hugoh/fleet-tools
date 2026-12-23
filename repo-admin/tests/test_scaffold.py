@@ -152,7 +152,7 @@ async def test_pypi_implies_release_and_adds_a_trusted_publish_job(
     assert "skip-existing: true" in release
 
 
-async def test_publish_job_has_only_the_oidc_permission(tmp_path: Path) -> None:
+async def test_only_the_publish_job_holds_the_oidc_permission(tmp_path: Path) -> None:
     yaml = pytest.importorskip("yaml")
     target = tmp_path / "widget"
     await _run(target, pypi=True)
@@ -163,7 +163,10 @@ async def test_publish_job_has_only_the_oidc_permission(tmp_path: Path) -> None:
         "id-token": "write",
         "attestations": "write",
     }
-    assert workflow["jobs"]["publish-pypi"]["permissions"] == {"id-token": "write"}
+    publish = workflow["jobs"]["publish-pypi"]
+    assert publish["permissions"] == {"id-token": "write"}
+    assert not [step for step in publish["steps"] if "run" in step]
+    assert workflow["jobs"]["build-pypi"]["permissions"] == {"contents": "read"}
 
 
 async def test_release_without_pypi_publishes_nothing(tmp_path: Path) -> None:
@@ -386,13 +389,13 @@ async def test_without_release_ci_is_just_hk_and_the_gate(tmp_path: Path) -> Non
     assert list(_ci(target)["jobs"]) == ["hk", "ci-gate"]
 
 
-async def test_release_waits_on_the_gate_and_only_runs_on_push(tmp_path: Path) -> None:
+async def test_release_waits_on_the_gate_and_never_runs_on_a_pr(tmp_path: Path) -> None:
     target = tmp_path / "widget"
     await _run(target, release=True)
     jobs = _ci(target)["jobs"]
     assert list(jobs) == ["hk", "ci-gate", "release"]
     assert jobs["release"]["needs"] == "ci-gate"
-    assert jobs["release"]["if"] == "github.event_name == 'push'"
+    assert jobs["release"]["if"] == "github.event_name != 'pull_request'"
     assert "ci-gate" not in jobs["ci-gate"]["needs"]
     assert "release" not in jobs["ci-gate"]["needs"]
 
@@ -401,7 +404,8 @@ async def test_publish_is_downstream_of_release_not_the_gate(tmp_path: Path) -> 
     target = tmp_path / "widget"
     await _run(target, pypi=True)
     jobs = _ci(target)["jobs"]
-    assert jobs["publish-pypi"]["needs"] == "release"
+    assert jobs["build-pypi"]["needs"] == "release"
+    assert jobs["publish-pypi"]["needs"] == "build-pypi"
     assert jobs["ci-gate"]["needs"] == ["hk"]
 
 

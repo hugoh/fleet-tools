@@ -13,6 +13,10 @@ on:
         description: Existing <package>-vX.Y.Z tag to release (GitHub release and PyPI publish); skips the Conventional-Commit bump. Leave empty for normal use.
         required: false
         type: string
+      prerelease:
+        description: New <package>-vX.Y.Z-rc.N tag to create on this commit and publish as a pre-release; allowed from any branch.
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-caller-${{ github.event.pull_request.number || github.ref }}
@@ -44,7 +48,8 @@ jobs:
 
   release:
     needs: ci-gate
-    if: github.event_name != 'pull_request'
+    # workflow_dispatch can run from any branch: only pre-releases may leave one.
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || inputs.prerelease != '')
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
@@ -57,8 +62,31 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Tag a pre-release
+        id: explicit
+        if: inputs.tag == '' && inputs.prerelease != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^(asyncgh|reconcilekit|repokit)-v[0-9]+\.[0-9]+\.[0-9]+-(a|alpha|b|beta|rc)\.[0-9]+$ ]]; then
+            echo "::error title=release::invalid pre-release '$TAG': use one such as asyncgh-v2.2.0-rc.1"
+            exit 1
+          fi
+          # Already on this commit: a re-run, and the steps below skip what is done.
+          existing=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)
+          if [ -z "$existing" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$(git rev-parse HEAD)" > /dev/null
+            git tag "$TAG"
+          elif [ "$existing" != "$(git rev-parse HEAD)" ]; then
+            echo "::error title=release::$TAG already exists on another commit"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - id: bump
-        if: inputs.tag == ''
+        if: inputs.tag == '' && inputs.prerelease == ''
         uses: hugoh/cog-bump@ac9398df66bbccdc1aaad0d4fe8dfe4e35ee768e # v0.5.0
         with:
           config: cog.toml
@@ -66,17 +94,17 @@ jobs:
       # existing-tags: a re-run after a failure finds its tags already pushed.
       # The steps below skip what is already released.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: (inputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags) != ''
+        if: (inputs.tag || steps.explicit.outputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags) != ''
         with:
           enable-cache: false
 
       # GitHub's --generate-notes lists every PR since the last release of any
       # package; git-cliff keeps only commits that touched this package.
       - name: Create GitHub releases
-        if: (inputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags) != ''
+        if: (inputs.tag || steps.explicit.outputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags) != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAGS: ${{ inputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags }}
+          TAGS: ${{ inputs.tag || steps.explicit.outputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags }}
           # renovate: datasource=pypi depName=git-cliff
           GIT_CLIFF_VERSION: 2.14.2
         run: |
@@ -89,21 +117,21 @@ jobs:
               || git rev-list --max-parents=0 "$tag" | tail -n 1)
             uvx "git-cliff@${GIT_CLIFF_VERSION}" --include-path "${pkg}/**" --tag-pattern "^${pkg}-v" \
               --strip all --tag "$tag" "${from}..${tag}" > "$RUNNER_TEMP/notes.md"
-            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+            prerelease=()
+            case "${tag##*-v}" in *-*) prerelease=(--prerelease) ;; esac
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}"
           done <<< "$TAGS"
 
       - id: releases
         env:
-          TAGS: ${{ inputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags }}
+          TAGS: ${{ inputs.tag || steps.explicit.outputs.tag || steps.bump.outputs.tags || steps.bump.outputs.existing-tags }}
         run: |
           set -euo pipefail
           releases=$(jq -Rnc '[inputs | select(length > 0) | {tag: ., pkg: (split("-v") | .[:-1] | join("-v"))}]' <<< "$TAGS")
           echo "releases=$releases" >> "$GITHUB_OUTPUT"
 
-  # Trusted publishing doesn't work from a reusable workflow
-  # (pypi/warehouse#11096), so publishing stays in this top-level workflow.
-  # Recover a failed publish with "Re-run failed jobs" on the run.
-  publish:
+  # Runs the build backend and its dependencies, so it gets no publishing token.
+  build:
     needs: release
     if: needs.release.outputs.releases != '[]'
     strategy:
@@ -112,10 +140,8 @@ jobs:
         include: ${{ fromJSON(needs.release.outputs.releases) }}
     timeout-minutes: 5
     runs-on: ubuntu-latest
-    environment: pypi-${{ matrix.pkg }}
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,6 +156,33 @@ jobs:
         env:
           PKG: ${{ matrix.pkg }}
         run: uv build "$PKG" --out-dir dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.pkg }}
+          path: dist/
+          if-no-files-found: error
+
+  # Trusted publishing doesn't work from a reusable workflow
+  # (pypi/warehouse#11096), so publishing stays in this top-level workflow.
+  # Recover a failed publish with "Re-run failed jobs" on the run.
+  publish:
+    needs: [release, build]
+    if: needs.release.outputs.releases != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.release.outputs.releases) }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    environment: pypi-${{ matrix.pkg }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.pkg }}
+          path: dist
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

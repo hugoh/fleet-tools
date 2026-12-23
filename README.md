@@ -53,6 +53,9 @@ See [`repo-admin/README.md`](repo-admin/README.md) for the full command set and
   PyPI via trusted publishing (environment `pypi-<pkg>`). If the
   release or a publish fails, use "Re-run failed jobs" on that run: it creates
   the GitHub releases that are missing and skips what PyPI already has.
+- To cut a pre-release, run `ci.yml` by hand on any branch with `prerelease` set
+  to a new tag such as `asyncgh-v2.2.0-rc.1`. The `pypi-<pkg>` environment has to
+  allow that branch to deploy.
 - Breaking changes on a `0.x` package bump the minor, not `1.0.0`; reach
   `1.0.0` deliberately with `cog bump --package <pkg> --version 1.0.0`, then
   push the tag.
