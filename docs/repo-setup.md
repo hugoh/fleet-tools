@@ -42,7 +42,7 @@ Once the repo exists with `.renovaterc.json` → `github>hugoh/renovate-config`:
 | `mise.toml` tool versions | Renovate `mise` manager (built-in) | weekly, grouped; majors monthly |
 | `jdx/hk` + `hugoh/hk-config` in `hk.pkl`, `hk` line in `mise.toml` | `hk-config`'s regex managers (inherited via the preset) | weekly, one PR for both, after a 7-day soak |
 | `uses:` pins in the workflow files | Renovate `github-actions` manager | weekly, in the same group; majors monthly |
-| `hugoh/*` pins (`gh-workflows`, `cog-bump`, ...) | same, but dedicated `renovate-config` rules | weekly (Wednesday before 5am), automerged; within a day in the repos `renovate-config` lists as `first-party core` |
+| `hugoh/*` pins (`gh-workflows`, `cog-bump`, ...) | same, but dedicated `renovate-config` rules | weekly (Wednesday before 5am), automerged |
 
 So a scaffolded repo is self-maintaining from day one. Structural changes to
 the templates don't propagate — a re-scaffold (`--force` on the affected
