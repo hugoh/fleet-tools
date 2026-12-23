@@ -11,7 +11,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-_GATE_JOB = re.compile(r"(^|-)gate$")
+from required_checks import ungated_jobs
+from workflows import GATE_JOB, closure, jobs_of, triggers
+
 _CI_GATE = "ci-gate"
 _RELEASE_KEYS = {"release", "release-please", "tag"}
 _RELEASE_USES = re.compile(r"/(spoon-)?release\.yml@")
@@ -25,28 +27,6 @@ class RepoAudit:
     unlisted: list[str] = field(default_factory=list)
     gate_not_required: bool = False
     red: list[str] = field(default_factory=list)
-
-
-def _jobs(doc: dict) -> dict[str, dict]:
-    return {k: v for k, v in (doc.get("jobs") or {}).items() if isinstance(v, dict)}
-
-
-def _needs(job: dict) -> list[str]:
-    needs = job.get("needs") or []
-    return [needs] if isinstance(needs, str) else list(needs)
-
-
-def _closure(jobs: dict[str, dict], key: str) -> set[str]:
-    """Every job `key` waits on, directly or through other jobs."""
-    seen: set[str] = set()
-    stack = _needs(jobs.get(key, {}))
-    while stack:
-        need = stack.pop()
-        if need in seen or need not in jobs:
-            continue
-        seen.add(need)
-        stack.extend(_needs(jobs[need]))
-    return seen
 
 
 def _is_release(key: str, job: dict) -> bool:
@@ -67,48 +47,32 @@ _OWN_TRIGGERS = {
 }
 
 
-def _triggers(doc: dict) -> set[str]:
-    on = doc.get("on", doc.get(True))  # YAML reads a bare `on:` key as True
-    if isinstance(on, dict):
-        return set(on)
-    if isinstance(on, str):
-        return {on}
-    return set(on or [])
-
-
 def _callable_only(doc: dict) -> bool:
     """A reusable workflow nothing triggers on its own: its caller gates it."""
-    triggers = _triggers(doc)
-    return "workflow_call" in triggers and not triggers & _OWN_TRIGGERS
+    on = triggers(doc)
+    return "workflow_call" in on and not on & _OWN_TRIGGERS
 
 
-def audit_workflows(docs: list[dict], required: list[str]) -> RepoAudit:
+def audit_workflows(
+    docs: list[dict], required: list[str], ignored: frozenset[str] = frozenset()
+) -> RepoAudit:
     report = RepoAudit()
     for doc in docs:
         if _callable_only(doc):
             continue
-        jobs = _jobs(doc)
+        jobs = jobs_of(doc)
         for key, job in jobs.items():
             if not _is_release(key, job):
                 continue
-            needed = _closure(jobs, key)
-            if any(_GATE_JOB.search(n) for n in needed):
+            needed = closure(jobs, key)
+            if any(GATE_JOB.search(n) for n in needed):
                 continue
             (report.needs_gated if needed else report.ungated).append(key)
-        if _CI_GATE in jobs:
-            if _CI_GATE not in required:
-                report.gate_not_required = True
-            behind = _closure(jobs, _CI_GATE)
-            report.unlisted += [
-                key
-                for key in jobs
-                if key != _CI_GATE
-                and key not in behind
-                and _CI_GATE not in _closure(jobs, key)
-            ]
+        if _CI_GATE in jobs and _CI_GATE not in required:
+            report.gate_not_required = True
     report.ungated.sort()
     report.needs_gated.sort()
-    report.unlisted.sort()
+    report.unlisted = [job for job in ungated_jobs(docs) if job not in ignored]
     return report
 
 
@@ -152,7 +116,7 @@ def summary_lines(audits: dict[str, RepoAudit]) -> list[str]:
     if names := ", ".join(n for n, a in sorted(audits.items()) if a.gate_not_required):
         lines.append(f"ci-gate exists but is not required: {names}")
     if text := _repos_with_jobs(audits, "unlisted"):
-        lines.append(f"Jobs outside the gate: {text}")
+        lines.append(f"Jobs a pull request can merge without: {text}")
     if text := _repos_with_jobs(audits, "red"):
         lines.append(f"Red default branch: {text}")
     return lines

@@ -72,32 +72,19 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   merge method for repos where `semantic-pr` is already a required status
   check, so it needs no opt-in list.
 
-- **`protection sync [--dry-run] [--clear-stale-checks]
-  [--adopt-renamed-checks]`** — requires status checks to pass and a
-  PR (0 approvals needed, no direct pushes) before merging, matching the
-  convention `go-tools`' `mise run gh-repo-setup` already established.
-  Required contexts are detected from the most recent pull request's check
-  runs (not the default branch tip — see `repo_admin.py`'s header comment
-  for why), classified by the workflow files at that same commit (so a PR
-  that adds a `ci-gate` is read with its own gate), limited to jobs from the
-  repo's own `.github/workflows/` files:
-  third-party apps and GitHub-managed setups (CodeQL default setup's
-  "Analyze (...)", the "github-advanced-security" check) never become merge
-  gates. A `hk / lint`-style check produced by a job that calls a reusable
-  workflow via `uses:` is recognised as the repo's own (matched by job
-  name against the workflow files), so a C2-migrated repo no longer keeps a
-  stale `check` context. A `*-gate` job (such as `ci-gate`, an aggregator
-  over `needs:`) is required in place of the jobs it lists, including a
-  caller job's `<job> / <inner>` checks (`hk / lint`). GitHub sometimes
-  reports that check bare (`lint`)
-  on one run and prefixed (`hk / lint`) on another; when a sampled context
-  is only the prefix-stripped/-added form of one already required, the
-  existing spelling is kept — unless recent default-branch commits show the
-  old spelling is gone and the new one has taken over, which marks a genuine
-  rename and the sample wins. When the rename lives only on an open PR (so the
-  base branch still reports the old name and the blocked PR is the one doing
-  the rename), `--adopt-renamed-checks` takes the sampled name anyway — the
-  run's summary lists such repos as candidates for the flag.
+- **`protection sync [--dry-run] [--clear-stale-checks]`** — requires status
+  checks to pass and a PR (0 approvals needed, no direct pushes) before
+  merging, matching the convention `go-tools`' `mise run gh-repo-setup` already
+  established. The required checks are read from the workflow files on the
+  default branch, so a new repo needs no pull request first. The convention:
+  every job that must pass is behind a `*-gate` job (such as `ci-gate`, an
+  `if: always()` aggregator over `needs:`), and `semantic-pr` checks the PR
+  title. Every `*-gate` job and `semantic-pr` that runs on all pull requests is
+  required, and nothing else is. A gate in a workflow with a `paths` filter is
+  not: a PR it skips would wait for it forever. A check about to be added that
+  none of the recent PRs reported is held back, for the same reason. A repo
+  without a gate job keeps the checks it already requires and is listed in the
+  summary.
   The required-checks gate is read and written
   wherever it lives — classic branch protection, a repository ruleset's
   `required_status_checks` rule, or both; a ruleset is updated via a
@@ -106,35 +93,32 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   rulesets are reported for manual attention rather than guessed at.
   `--dry-run` diffs each repo's current protection against the
   baseline and prints "unchanged: ..." or "would update", rather than just
-  showing what would be required. A repo that already requires checks but
-  yields none to sample (the latest PR's workflow runs aged out, a stale
-  pre-CI PR bumped to the top by a comment) keeps its existing contexts
-  instead of having the merge gate cleared; `--clear-stale-checks` drops
-  them for a repo that genuinely retired its CI. A private repo on a plan
-  without classic branch-protection access instead gets an equivalent branch
-  **ruleset** where the plan allows one (Free does not for private repos: the
-  API returns 403, and the repo is reported as plan-gated): required checks pinned
-  to the Actions app, PR required, no force-push, no deletion, with the account
-  owner (repo-admin role) as a bypass actor so direct pushes to the default
-  branch still work — the deliberate difference from the public repos, whose
-  classic protection has no bypass. A plan-gated repo with nothing to sample yet
-  is still just reported, as is one that already has a branch ruleset without a
-  checks rule (add the gate there by hand). Repos listed in
+  showing what would be required. `--clear-stale-checks` drops the required
+  checks of a repo without a gate job, for one that genuinely retired its CI. A
+  private repo on a plan without classic branch-protection access instead gets
+  an equivalent branch **ruleset** where the plan allows one (Free does not for
+  private repos: the API returns 403, and the repo is reported as plan-gated):
+  required checks pinned to the Actions app, PR required, no force-push, no
+  deletion, with the account owner (repo-admin role) as a bypass actor so direct
+  pushes to the default branch still work — the deliberate difference from the
+  public repos, whose classic protection has no bypass. A plan-gated repo
+  without a gate job is still just reported, as is one that already has a branch
+  ruleset without a checks rule (add the gate there by hand). Repos listed in
   `config/branch-protection-exclude.yaml` are skipped entirely — no classic
   protection, no ruleset; override per-run with `GH_BRANCH_PROTECTION_EXCLUDE`.
-  To keep a repo's protection but not require one of its PR checks (e.g. a
-  housekeeping job that posts a check without gating merges), list the check
-  under that repo in `config/required-check-ignore.yaml` (a mapping of repo name
-  to check names); it is dropped from the required set on every run.
-  The closing summary also audits each repo's workflows and default branch
-  (read-only, changes nothing): a release job not behind any gate job; a
-  release gated only by `needs:` on the checks (no `ci-gate`, informational);
-  a `ci-gate` that is not a required check; jobs in the `ci-gate` workflow
-  that are neither covered by it nor downstream of it; and workflows whose
-  latest run on the default branch failed (workflows whose file was deleted,
-  and GitHub-managed ones such as CodeQL, are ignored). Reusable workflows that
-  only run via `workflow_call` are not audited: their caller gates them. It
-  costs a few extra API calls per repo.
+  List a PR job that is housekeeping rather than a merge gate under its repo in
+  `config/required-check-ignore.yaml` (a mapping of repo name to job or check
+  names): it is never required, nor reported as a job outside the gate. The
+  closing summary also audits each repo's workflows and default branch
+  (read-only, changes nothing): a release job not behind any gate job; a release
+  gated only by `needs:` on the checks (no `ci-gate`, informational); a
+  `ci-gate` that is not a required check; jobs that run on PRs without a
+  required check waiting on them, so that a PR can merge while they fail (left
+  out for private repos whose plan disallows protection); and workflows whose
+  latest run on the default branch failed (workflows whose file was deleted, and
+  GitHub-managed ones such as CodeQL, are ignored). Reusable workflows that only
+  run via `workflow_call` are not audited: their caller gates them. It costs a
+  few extra API calls per repo.
 
   Public repos also have what they release frozen: the
   `repo-admin: release tags` ruleset (no tag can be moved or deleted, no

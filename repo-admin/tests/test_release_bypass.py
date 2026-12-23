@@ -32,19 +32,13 @@ def _worker(
     stored = {i: copy.deepcopy(rs) for i, rs in enumerate(existing, start=1)}
 
     async def fake_shas(owner, name):
-        return ["sha"]
-
-    async def fake_contexts(*a, **k):
-        return list(contexts)
+        return []
 
     async def fake_docs(*a):
         return []
 
     async def fake_matching(owner, name, default_branch):
         return [rs for rs in stored.values() if protection._ruleset_contexts(rs)], []
-
-    async def fake_base_checks(*a):
-        return set()
 
     async def fake_api_raw(method, path, **kwargs):
         if method != "GET":
@@ -66,10 +60,9 @@ def _worker(
         return _FakeResponseWithJson(200, stored[int(path.rsplit("/", 1)[1])])
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
-    monkeypatch.setattr(protection, "_check_run_contexts", fake_contexts)
+    monkeypatch.setattr(protection, "required_checks", lambda docs: list(contexts))
     monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
     monkeypatch.setattr(protection, "_matching_rulesets", fake_matching)
-    monkeypatch.setattr(protection, "_base_branch_check_names", fake_base_checks)
     monkeypatch.setattr(protection, "api_raw", fake_api_raw)
     monkeypatch.setattr(release_bypass, "api_raw", fake_api_raw)
     worker = protection.make_branch_protection_worker(

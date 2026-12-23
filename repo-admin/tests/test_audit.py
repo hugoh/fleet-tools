@@ -69,18 +69,13 @@ def test_a_gate_with_another_name_is_not_flagged_as_not_required():
     assert audit.audit_workflows([doc], required=[]).gate_not_required is False
 
 
-def test_jobs_outside_the_gate_are_listed():
-    doc = wf(
-        hk={},
-        lint2={},
-        **{"ci-gate": {"needs": ["hk"]}},
-        release={"needs": "ci-gate"},
+def test_jobs_a_pull_request_can_merge_without_are_listed_unless_ignored():
+    gate = {"ci-gate": {"needs": ["hk"]}}
+    doc = {"on": "pull_request", **wf(hk={}, lint2={}, housekeeping={}, **gate)}
+    report = audit.audit_workflows(
+        [doc], required=["ci-gate"], ignored=frozenset({"housekeeping"})
     )
-    assert audit.audit_workflows([doc], required=["ci-gate"]).unlisted == ["lint2"]
-
-
-def test_downstream_jobs_are_not_outside_the_gate():
-    assert audit.audit_workflows([gated()], required=["ci-gate"]).unlisted == []
+    assert report.unlisted == ["lint2"]
 
 
 def run(workflow_id, name, conclusion, path=".github/workflows/ci.yml"):
@@ -128,7 +123,7 @@ def test_summary_lines_name_each_repo_and_skip_clean_ones():
         "Release not behind a gate: a (release)",
         "Release gated only by needs on checks (no ci-gate): b (tag)",
         "ci-gate exists but is not required: b",
-        "Jobs outside the gate: c (pages)",
+        "Jobs a pull request can merge without: c (pages)",
         "Red default branch: c (ci, release)",
     ]
 
