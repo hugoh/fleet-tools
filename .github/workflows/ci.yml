@@ -44,7 +44,8 @@ jobs:
 
   release:
     needs: ci-gate
-    if: github.event_name != 'pull_request'
+    # workflow_dispatch can run from any branch; only main releases.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
@@ -57,24 +58,43 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - id: bump
+      # The bump pushes its tags before the releases exist, so a run that failed
+      # in between leaves a tagged commit that a re-run would find nothing to
+      # bump on. Pick up all of its tags again: the steps below and the PyPI
+      # upload skip what is already there.
+      - name: Look for unfinished releases of this commit
+        id: resume
         if: inputs.tag == ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tags=$(git tag --points-at HEAD | grep -E '^[a-z]+-v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          for tag in $tags; do
+            gh release view "$tag" > /dev/null 2>&1 && continue
+            echo "::notice title=release::resuming unfinished release $tag"
+            { echo "tags<<EOF"; echo "$tags"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+            break
+          done
+
+      - id: bump
+        if: inputs.tag == '' && steps.resume.outputs.tags == ''
         uses: hugoh/cog-bump@b182bdc3fbea780a0fbe835027fa59afb04893dd # v0.4.0
         with:
           config: cog.toml
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: (inputs.tag || steps.bump.outputs.tags) != ''
+        if: (inputs.tag || steps.resume.outputs.tags || steps.bump.outputs.tags) != ''
         with:
           enable-cache: false
 
       # GitHub's --generate-notes lists every PR since the last release of any
       # package; git-cliff keeps only commits that touched this package.
       - name: Create GitHub releases
-        if: (inputs.tag || steps.bump.outputs.tags) != ''
+        if: (inputs.tag || steps.resume.outputs.tags || steps.bump.outputs.tags) != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAGS: ${{ inputs.tag || steps.bump.outputs.tags }}
+          TAGS: ${{ inputs.tag || steps.resume.outputs.tags || steps.bump.outputs.tags }}
           # renovate: datasource=pypi depName=git-cliff
           GIT_CLIFF_VERSION: 2.14.2
         run: |
@@ -92,16 +112,14 @@ jobs:
 
       - id: releases
         env:
-          TAGS: ${{ inputs.tag || steps.bump.outputs.tags }}
+          TAGS: ${{ inputs.tag || steps.resume.outputs.tags || steps.bump.outputs.tags }}
         run: |
           set -euo pipefail
           releases=$(jq -Rnc '[inputs | select(length > 0) | {tag: ., pkg: (split("-v") | .[:-1] | join("-v"))}]' <<< "$TAGS")
           echo "releases=$releases" >> "$GITHUB_OUTPUT"
 
-  # Trusted publishing doesn't work from a reusable workflow
-  # (pypi/warehouse#11096), so publishing stays in this top-level workflow.
-  # Recover a failed publish with "Re-run failed jobs" on the run.
-  publish:
+  # Runs the build backend and its dependencies, so it gets no publishing token.
+  build:
     needs: release
     if: needs.release.outputs.releases != '[]'
     strategy:
@@ -110,10 +128,8 @@ jobs:
         include: ${{ fromJSON(needs.release.outputs.releases) }}
     timeout-minutes: 5
     runs-on: ubuntu-latest
-    environment: pypi-${{ matrix.pkg }}
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,6 +144,33 @@ jobs:
         env:
           PKG: ${{ matrix.pkg }}
         run: uv build "$PKG" --out-dir dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.pkg }}
+          path: dist/
+          if-no-files-found: error
+
+  # Trusted publishing doesn't work from a reusable workflow
+  # (pypi/warehouse#11096), so publishing stays in this top-level workflow.
+  # Recover a failed publish with "Re-run failed jobs" on the run.
+  publish:
+    needs: [release, build]
+    if: needs.release.outputs.releases != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.release.outputs.releases) }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    environment: pypi-${{ matrix.pkg }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.pkg }}
+          path: dist
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
