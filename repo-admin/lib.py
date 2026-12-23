@@ -251,13 +251,13 @@ def default_release_apps() -> dict[str, int]:
     return {repo: raw["app_id"] for repo in raw.get("repos") or []}
 
 
-ENVIRONMENT_KEYS = ("branches", "tags", "protected_branches")
+ENVIRONMENT_KEYS = ("branches", "tags", "protected_branches", "reviewers")
 
 
 def default_environments() -> dict[str, dict[str, dict]]:
     """`repo -> {environment: spec}` from environments.yaml, a list of
-    `{name, repos, branches?, tags?, protected_branches?}` entries. A typo
-    would silently leave an environment open to any ref, so it is an error.
+    `{name, repos, branches?, tags?, protected_branches?, reviewers?}` entries.
+    A typo would silently leave an environment open, so it is an error.
     """
     config: dict[str, dict[str, dict]] = {}
     for entry in _load_yaml(ENVIRONMENTS_FILE) or []:
@@ -268,7 +268,9 @@ def default_environments() -> dict[str, dict[str, dict]]:
                 f"{ENVIRONMENTS_FILE.name}: {name}: unknown key "
                 f"{', '.join(sorted(unknown))}"
             )
-        if spec.get("protected_branches") and len(spec) > 1:
+        if "reviewers" in spec and not isinstance(spec["reviewers"], list):
+            raise GhError(f"{ENVIRONMENTS_FILE.name}: {name}: reviewers must be a list")
+        if spec.get("protected_branches") and {"branches", "tags"} & set(spec):
             raise GhError(
                 f"{ENVIRONMENTS_FILE.name}: {name}: protected_branches "
                 "excludes branches and tags"

@@ -1,6 +1,6 @@
 """`environments sync`: creates the deployment environments named in
-environments.yaml and keeps which refs may deploy to each. Environments the
-file doesn't name are left alone.
+environments.yaml and keeps which refs may deploy to each and who approves.
+Environments the file doesn't name are left alone.
 """
 
 from __future__ import annotations
@@ -35,6 +35,24 @@ async def _call(method: str, path: str, body: dict | None = None):
     return response
 
 
+def _reviewer_logins(environment: dict) -> set[str]:
+    return {
+        entry["reviewer"].get("login", "").lower()
+        for rule in environment.get("protection_rules", [])
+        if rule["type"] == "required_reviewers"
+        for entry in rule["reviewers"]
+    }
+
+
+async def _reviewer_settings(logins: list[str]) -> dict:
+    """Self-review stays allowed: a sole maintainer approves their own runs."""
+    users = [(await _call("GET", f"/users/{login}")).json() for login in logins]
+    return {
+        "reviewers": [{"type": "User", "id": user["id"]} for user in users],
+        "prevent_self_review": False,
+    }
+
+
 async def _stale(owner: str, repo: str, name: str, spec: dict) -> list[Write]:
     base = f"/repos/{owner}/{repo}/environments/{name}"
     policies = f"{base}/deployment-branch-policies"
@@ -48,9 +66,18 @@ async def _stale(owner: str, repo: str, name: str, spec: dict) -> list[Write]:
     exists = response.status_code != 404
     if exists and not response.is_success:
         raise GhError(error_message(response), status_code=response.status_code)
-    if not exists or response.json().get("deployment_branch_policy") != policy:
-        writes.append(("PUT", base, {"deployment_branch_policy": policy}))
-    elif wanted:
+    live_env = response.json() if exists else {}
+    policy_matches = exists and live_env.get("deployment_branch_policy") == policy
+    reviewers = spec.get("reviewers")
+    reviewers_match = reviewers is None or (
+        _reviewer_logins(live_env) == {login.lower() for login in reviewers}
+    )
+    if not policy_matches or not reviewers_match:
+        body: dict = {"deployment_branch_policy": policy}
+        if reviewers is not None:
+            body |= await _reviewer_settings(reviewers)
+        writes.append(("PUT", base, body))
+    if policy_matches and wanted:
         entries = (await _call("GET", policies)).json()["branch_policies"]
 
     live = {(e.get("type", "branch"), e["name"]): e["id"] for e in entries}

@@ -16,7 +16,7 @@ Usage: repo_admin.py <resource> <verb> [repo ...] [--dry-run] [--verbose] [--ski
                                  config/features.yaml (fleet default plus
                                  per-repo overrides)
   environments sync             create deployment environments and set which
-                                 refs may deploy, per
+                                 refs may deploy and who approves, per
                                  config/environments.yaml
   protection sync               apply a baseline branch-protection policy to
                                  each repo's default branch, and freeze
