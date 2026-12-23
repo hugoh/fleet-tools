@@ -1,5 +1,6 @@
 """Thin wrappers over the handful of GitHub REST endpoints shared across
-repo-admin's scripts: account-wide repo listing and Actions secrets.
+repo-admin's scripts: account-wide repo listing, file contents and Actions
+secrets.
 
 Each takes an optional `client:` -- default `None` uses the shared default
 `GitHubClient` (same one the module-level transport functions in `client.py`
@@ -12,10 +13,11 @@ from __future__ import annotations
 
 import base64
 from typing import TypedDict, cast
+from urllib.parse import quote
 
 from nacl import encoding, public
 
-from .client import GhError, GitHubClient, _get_default_client, error_message
+from .client import GitHubClient, _get_default_client, raise_for_error
 
 
 class RepoJSON(TypedDict, total=False):
@@ -71,6 +73,30 @@ async def public_repos(
         "GET", f"/users/{owner}/repos", params={"per_page": "100"}
     )
     return cast(list[RepoJSON], repos)
+
+
+async def file_text(
+    owner: str,
+    repo_name: str,
+    path: str,
+    *,
+    ref: str | None = None,
+    client: GitHubClient | None = None,
+) -> str:
+    """The text of one file, at `ref` or on the default branch. Raises GhError
+    if the request fails (status_code 404 when there is no such file), and
+    ValueError if `path` has no UTF-8 text to give: a directory, a dangling
+    symlink, a binary, or a file over the API's 1 MB limit.
+    """
+    client = client or _get_default_client()
+    body = await client.api_json(
+        "GET",
+        f"/repos/{owner}/{repo_name}/contents/{quote(path)}",
+        params={"ref": ref} if ref else None,
+    )
+    if not isinstance(body, dict) or body.get("encoding") != "base64":
+        raise ValueError(f"{owner}/{repo_name}: {path} has no text content")
+    return base64.b64decode(body["content"]).decode()
 
 
 def encrypt_secret_value(public_key_b64: str, value: str) -> str:
@@ -164,5 +190,4 @@ async def set_repo_variable(
             json={"name": name, "value": value},
         )
         return
-    if not response.is_success:
-        raise GhError(error_message(response), status_code=response.status_code)
+    raise_for_error(response)

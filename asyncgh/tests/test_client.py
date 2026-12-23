@@ -7,7 +7,17 @@ import pytest
 import respx
 from asyncgh.client import GitHubClient, _should_retry
 
-from asyncgh import API_BASE, GhError, api_json, api_raw, client, error_message, graphql
+from asyncgh import (
+    API_BASE,
+    GhError,
+    api_json,
+    api_raw,
+    client,
+    error_message,
+    graphql,
+    paginated,
+    raise_for_error,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -582,3 +592,86 @@ async def test_module_viewer_shares_one_user_request(httpx2_mock: respx.Router):
     assert await client.viewer() == "hugoh"
     assert await client.viewer() == "hugoh"
     assert route.call_count == 1
+
+
+def test_raise_for_error_carries_githubs_message_and_status():
+    with pytest.raises(GhError, match="nope") as excinfo:
+        raise_for_error(httpx2.Response(403, json={"message": "nope"}))
+    assert excinfo.value.status_code == 403
+
+
+def test_raise_for_error_accepts_a_success():
+    raise_for_error(httpx2.Response(204))
+
+
+@pytest.mark.parametrize("cached", [False, True])
+async def test_get_follows_a_renamed_repo_with_the_token(
+    httpx2_mock: respx.Router, tmp_path, cached
+):
+    httpx2_mock.get(f"{API_BASE}/repos/x/old").mock(
+        return_value=httpx.Response(
+            301, headers={"Location": f"{API_BASE}/repositories/1"}
+        )
+    )
+    renamed = httpx2_mock.get(f"{API_BASE}/repositories/1").mock(
+        return_value=httpx.Response(200, json={"full_name": "x/new"})
+    )
+    async with GitHubClient(cache_path=tmp_path / "c" if cached else None) as gh:
+        assert await gh.api_json("GET", "/repos/x/old") == {"full_name": "x/new"}
+    assert renamed.calls[0].request.headers["authorization"] == "Bearer fake-token"
+
+
+@pytest.mark.parametrize("cached", [False, True])
+async def test_a_redirect_to_another_host_does_not_get_the_token(
+    httpx2_mock: respx.Router, tmp_path, cached
+):
+    httpx2_mock.get(f"{API_BASE}/x").mock(
+        return_value=httpx.Response(302, headers={"Location": "https://other.test/x"})
+    )
+    other = httpx2_mock.get("https://other.test/x").mock(
+        return_value=httpx.Response(200, json={})
+    )
+    async with GitHubClient(cache_path=tmp_path / "c" if cached else None) as gh:
+        await gh.api_json("GET", "/x")
+    assert "authorization" not in other.calls[0].request.headers
+
+
+async def test_a_write_is_not_redirected(httpx2_mock: respx.Router):
+    httpx2_mock.post(f"{API_BASE}/repos/x/old/labels").mock(
+        return_value=httpx.Response(
+            301, headers={"Location": f"{API_BASE}/repositories/1/labels"}
+        )
+    )
+    response = await api_raw("POST", "/repos/x/old/labels", json={})
+    assert response.status_code == 301
+
+
+@pytest.mark.parametrize("last", [True, False])
+async def test_paginated_reads_the_array_under_key_from_every_page(
+    httpx2_mock: respx.Router, last
+):
+    def page(request):
+        number = int(request.url.params.get("page", "1"))
+        link = f'<{API_BASE}/x?page={number + 1}>; rel="next"'
+        if last:
+            link += f', <{API_BASE}/x?page=3>; rel="last"'
+        return httpx.Response(
+            200,
+            json={"total_count": 3, "things": [{"id": number}]},
+            headers={"Link": link} if number < 3 else {},
+        )
+
+    httpx2_mock.get(url__startswith=f"{API_BASE}/x").mock(side_effect=page)
+    assert await paginated("GET", "/x", key="things") == [
+        {"id": 1},
+        {"id": 2},
+        {"id": 3},
+    ]
+
+
+async def test_paginated_refuses_an_incomplete_search(httpx2_mock: respx.Router):
+    httpx2_mock.get(f"{API_BASE}/search/repositories").mock(
+        return_value=httpx.Response(200, json={"incomplete_results": True, "items": []})
+    )
+    with pytest.raises(GhError, match="incomplete"):
+        await paginated("GET", "/search/repositories", key="items")

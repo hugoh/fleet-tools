@@ -14,6 +14,7 @@ from asyncgh import (
     encrypt_secret_value,
     endpoints,
     fetch_repos,
+    file_text,
     get_repo_public_key,
     public_repos,
     set_repo_secret,
@@ -272,3 +273,50 @@ async def test_set_repo_secret_targets_an_environment(monkeypatch):
         ("GET", "/repos/o/r/environments/release/secrets/public-key"),
         ("PUT", "/repos/o/r/environments/release/secrets/NAME"),
     ]
+
+
+async def test_file_text_quotes_the_path_and_decodes_the_content(
+    httpx2_mock: respx.Router,
+):
+    route = httpx2_mock.get(url__startswith=f"{API_BASE}/repos/o/r/contents/").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "encoding": "base64",
+                "content": base64.encodebytes("Zoë\n".encode() * 40).decode(),
+            },
+        )
+    )
+    text = await file_text("o", "r", "a dir/#1.txt", ref="dev")
+    assert text == "Zoë\n" * 40
+    url = route.calls[0].request.url
+    assert url.raw_path == b"/repos/o/r/contents/a%20dir/%231.txt?ref=dev"
+
+
+async def test_file_text_raises_gh_error_for_a_missing_file(httpx2_mock: respx.Router):
+    httpx2_mock.get(f"{API_BASE}/repos/o/r/contents/gone").mock(
+        return_value=httpx.Response(404, json={"message": "Not Found"})
+    )
+    with pytest.raises(GhError) as excinfo:
+        await file_text("o", "r", "gone")
+    assert excinfo.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [{"name": "a-directory-entry"}],
+        {"type": "symlink", "target": "../gone"},
+        {"encoding": "none", "content": ""},
+        {"encoding": "base64", "content": base64.b64encode(b"\xff").decode()},
+    ],
+    ids=["directory", "dangling symlink", "over 1 MB", "not UTF-8"],
+)
+async def test_file_text_raises_value_error_without_text(
+    httpx2_mock: respx.Router, body
+):
+    httpx2_mock.get(f"{API_BASE}/repos/o/r/contents/x").mock(
+        return_value=httpx.Response(200, json=body)
+    )
+    with pytest.raises(ValueError):
+        await file_text("o", "r", "x")
