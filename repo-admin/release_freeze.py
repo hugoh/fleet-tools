@@ -1,6 +1,6 @@
 """Freezes what a public repo has released: a tag ruleset stops version tags
 being moved or deleted, and immutable releases stop release assets being
-replaced.
+replaced. Where a GitHub App cuts the releases, only it may create tags.
 """
 
 from __future__ import annotations
@@ -9,20 +9,43 @@ import release_bypass
 from lib import GhError, Repo, RepoResult, Status, api_raw, error_message, result_line
 
 TAGS_NAME = "repo-admin: release tags"
+TAG_CREATION_NAME = "repo-admin: tag creation"
+MAJOR_TAGS_NAME = "repo-admin: major tags"
 # Major tags such as `v4` move on every release of a GitHub Action.
 MOVABLE_TAGS = ("refs/tags/v[0-9]", "refs/tags/v[0-9][0-9]")
 
 
 def tag_ruleset() -> dict:
-    """Creating a tag stays open: that is how a release is cut."""
+    """Creating a tag stays open here: see `tag_app_rulesets`."""
     return release_bypass.ruleset(
         TAGS_NAME,
         [{"type": "update"}, {"type": "deletion"}],
         [],
         target="tag",
-        include="~ALL",
+        include=("~ALL",),
         exclude=MOVABLE_TAGS,
     )
+
+
+def tag_app_rulesets(app_id: int) -> list[dict]:
+    """Separate from `tag_ruleset`, whose rules not even the App may bypass."""
+    app = release_bypass.app_bypass(app_id)
+    return [
+        release_bypass.ruleset(
+            TAG_CREATION_NAME,
+            [{"type": "creation"}],
+            app,
+            target="tag",
+            include=("~ALL",),
+        ),
+        release_bypass.ruleset(
+            MAJOR_TAGS_NAME,
+            [{"type": "update"}, {"type": "deletion"}],
+            app,
+            target="tag",
+            include=MOVABLE_TAGS,
+        ),
+    ]
 
 
 async def _immutable_releases_enabled(path: str) -> bool:
@@ -34,9 +57,12 @@ async def _immutable_releases_enabled(path: str) -> bool:
     return bool(response.json().get("enabled"))
 
 
-def make_release_freeze_worker(owner: str, dry_run: bool):
+def make_release_freeze_worker(owner: str, dry_run: bool, tag_apps: dict[str, int]):
     async def worker(repo: Repo) -> RepoResult:
-        writes = await release_bypass.stale_rulesets(owner, repo, [tag_ruleset()])
+        wanted = [tag_ruleset()]
+        if app_id := tag_apps.get(repo.name):
+            wanted += tag_app_rulesets(app_id)
+        writes = await release_bypass.stale_rulesets(owner, repo, wanted)
         immutable = f"/repos/{owner}/{repo.name}/immutable-releases"
         if not await _immutable_releases_enabled(immutable):
             writes.append(("PUT", immutable, None))

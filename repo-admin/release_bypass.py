@@ -20,17 +20,23 @@ def ruleset(
     bypass_actors: list[dict],
     *,
     target: str = "branch",
-    include: str = "~DEFAULT_BRANCH",
+    include: tuple[str, ...] = ("~DEFAULT_BRANCH",),
     exclude: tuple[str, ...] = (),
 ) -> dict:
     return {
         "name": name,
         "target": target,
         "enforcement": "active",
-        "conditions": {"ref_name": {"include": [include], "exclude": list(exclude)}},
+        "conditions": {
+            "ref_name": {"include": list(include), "exclude": list(exclude)}
+        },
         "rules": rules,
         "bypass_actors": bypass_actors,
     }
+
+
+def app_bypass(app_id: int) -> list[dict]:
+    return [{"actor_type": "Integration", "actor_id": app_id, "bypass_mode": "always"}]
 
 
 def rulesets(contexts: list[str], app_id: int) -> list[dict]:
@@ -54,9 +60,8 @@ def rulesets(contexts: list[str], app_id: int) -> list[dict]:
             ],
         },
     }
-    app = {"actor_type": "Integration", "actor_id": app_id, "bypass_mode": "always"}
     return [
-        ruleset(GATE_NAME, [pull_request, checks], [app]),
+        ruleset(GATE_NAME, [pull_request, checks], app_bypass(app_id)),
         ruleset(HISTORY_NAME, [{"type": "non_fast_forward"}, {"type": "deletion"}], []),
     ]
 

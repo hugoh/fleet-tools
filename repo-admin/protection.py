@@ -395,16 +395,36 @@ _NON_PR_EVENT = re.compile(
 )
 
 
+_EXPR_TOKEN = re.compile(r"'[^']*'|\|\||&&|[()]")
+
+
+def _split_top_level(expr: str, operator: str) -> list[str]:
+    """Splits on `operator` where it is outside parentheses and strings."""
+    parts, depth, start = [], 0, 0
+    for token in _EXPR_TOKEN.finditer(expr):
+        if token[0] == "(":
+            depth += 1
+        elif token[0] == ")":
+            depth -= 1
+        elif token[0] == operator and depth == 0:
+            parts.append(expr[start : token.start()])
+            start = token.end()
+    return [*parts, expr[start:]]
+
+
 def _never_runs_on_pull_request(condition: str) -> bool:
     """True only when every `||` branch has a `&&` term pinning a non-PR event.
 
-    Anything else (needs.* outputs, parentheses, functions) is assumed able to
-    run on a PR.
+    Any other branch (needs.* outputs, functions, a parenthesized event check)
+    is assumed able to run on a PR.
     """
     expr = condition.strip().removeprefix("${{").removesuffix("}}")
     return all(
-        any(_NON_PR_EVENT.fullmatch(term.strip()) for term in branch.split("&&"))
-        for branch in expr.split("||")
+        any(
+            _NON_PR_EVENT.fullmatch(term.strip())
+            for term in _split_top_level(branch, "&&")
+        )
+        for branch in _split_top_level(expr, "||")
     )
 
 
