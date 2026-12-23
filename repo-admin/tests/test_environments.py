@@ -6,9 +6,10 @@ from lib import Status
 
 CUSTOM = {"protected_branches": False, "custom_branch_policies": True}
 BASE = "environments/release"
+USER_IDS = {"hugoh": 1, "octocat": 2}
 
 
-def _worker(monkeypatch, spec, *, live=None, policies=(), dry_run=False):
+def _worker(monkeypatch, spec, *, live=None, policies=(), reviewers=(), dry_run=False):
     """`live` is the environment's deployment_branch_policy, or "absent"."""
     writes = []
 
@@ -23,9 +24,17 @@ def _worker(monkeypatch, spec, *, live=None, policies=(), dry_run=False):
                 for i, (kind, name) in enumerate(policies, start=1)
             ]
             return _FakeResponseWithJson(200, {"branch_policies": entries})
+        if path.startswith("/users/"):
+            return _FakeResponseWithJson(200, {"id": USER_IDS[path[7:]]})
         if live == "absent":
             return _FakeResponse(404)
-        return _FakeResponseWithJson(200, {"deployment_branch_policy": live})
+        rules = [{"type": "branch_policy"}]
+        if reviewers:
+            people = [{"type": "User", "reviewer": {"login": r}} for r in reviewers]
+            rules.append({"type": "required_reviewers", "reviewers": people})
+        return _FakeResponseWithJson(
+            200, {"deployment_branch_policy": live, "protection_rules": rules}
+        )
 
     monkeypatch.setattr(environments, "api_raw", fake_api_raw)
     worker = environments.make_environments_worker(
@@ -80,6 +89,52 @@ async def test_matching_environment_is_left_alone(monkeypatch, spec, live, polic
     assert writes == []
 
 
+@pytest.mark.parametrize("live", ["absent", None])
+async def test_sets_required_reviewers(monkeypatch, live):
+    worker, writes = _worker(monkeypatch, {"reviewers": ["hugoh"]}, live=live)
+    assert (await worker(REPO)).status == Status.OK
+    assert writes == [
+        (
+            "PUT",
+            BASE,
+            {
+                "deployment_branch_policy": None,
+                "reviewers": [{"type": "User", "id": 1}],
+                "prevent_self_review": False,
+            },
+        )
+    ]
+
+
+async def test_replaces_other_reviewers(monkeypatch):
+    worker, writes = _worker(
+        monkeypatch, {"reviewers": ["hugoh"]}, reviewers=["octocat"]
+    )
+    await worker(REPO)
+    assert writes[0][2]["reviewers"] == [{"type": "User", "id": 1}]
+
+
+async def test_reviewer_change_keeps_branch_policies_in_sync(monkeypatch):
+    worker, writes = _worker(
+        monkeypatch,
+        {"branches": ["main"], "reviewers": ["hugoh"]},
+        live=CUSTOM,
+        policies=[("branch", "main"), ("branch", "dev")],
+    )
+    await worker(REPO)
+    assert [(method, path) for method, path, _ in writes] == [
+        ("PUT", BASE),
+        ("DELETE", f"{BASE}/deployment-branch-policies/2"),
+    ]
+
+
+@pytest.mark.parametrize("spec", [{"reviewers": ["HugoH"]}, {}])
+async def test_matching_or_unlisted_reviewers_are_left_alone(monkeypatch, spec):
+    worker, writes = _worker(monkeypatch, spec, reviewers=["hugoh"])
+    assert (await worker(REPO)).status == Status.UNCHANGED
+    assert writes == []
+
+
 async def test_dry_run_reports_without_writing(monkeypatch):
     worker, writes = _worker(monkeypatch, {}, live="absent", dry_run=True)
     result = await worker(REPO)
@@ -92,10 +147,11 @@ def test_config_maps_repos_to_their_environments(monkeypatch, tmp_path):
     monkeypatch.setattr(lib, "ENVIRONMENTS_FILE", path)
     assert lib.default_environments() == {}
     path.write_text(
-        "- {name: pypi, repos: [a, b]}\n- {name: release, branches: [main], repos: [a]}\n"
+        "- {name: pypi, repos: [a, b]}\n"
+        "- {name: release, branches: [main], reviewers: [hugoh], repos: [a]}\n"
     )
     assert lib.default_environments() == {
-        "a": {"pypi": {}, "release": {"branches": ["main"]}},
+        "a": {"pypi": {}, "release": {"branches": ["main"], "reviewers": ["hugoh"]}},
         "b": {"pypi": {}},
     }
 
@@ -106,6 +162,8 @@ def test_config_maps_repos_to_their_environments(monkeypatch, tmp_path):
         "- {name: x, repos: [a]}\n- {name: x, repos: [a]}\n",
         "- {name: x, repos: [a], branch: [main]}\n",
         "- {name: x, repos: [a], protected_branches: true, branches: [main]}\n",
+        "- {name: x, repos: [a], reviewers: hugoh}\n",
+        "- {name: x, repos: [a], reviewers: }\n",
     ],
 )
 def test_config_mistakes_are_errors(monkeypatch, tmp_path, text):
