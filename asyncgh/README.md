@@ -61,6 +61,23 @@ status-based retry. Any other GraphQL error (bad query, not found) is not
 transient and raises immediately, with the failing error's `type` on
 `GhError.error_type`.
 
+## Pagination
+
+`paginated()` reads every page into one list. Some endpoints wrap their array
+in an object; name it with `key`:
+
+```python
+await paginated("GET", "/search/repositories", params={"q": "topic:x"}, key="items")
+```
+
+It raises `GhError` if GitHub reports a search as incomplete.
+
+## Redirects
+
+A GET follows redirects, so a renamed repo is found under its old name. The
+token is only sent to `api.github.com`. Writes are not redirected: their 3xx
+response comes back like any other status.
+
 ## HTTP cache
 
 The shared default client keeps a private, on-disk HTTP cache

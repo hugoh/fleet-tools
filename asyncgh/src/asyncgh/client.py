@@ -199,6 +199,15 @@ def error_message(response: httpx2.Response) -> str:
     return body.get("message", response.text)
 
 
+def raise_for_error(response: httpx2.Response) -> None:
+    """Raises GhError, with GitHub's own message and the status code, unless
+    the response is a success. Check any status that isn't an error for your
+    endpoint first.
+    """
+    if not response.is_success:
+        raise GhError(error_message(response), status_code=response.status_code)
+
+
 def _default_cache_path() -> Path | None:
     """Where the shared default client keeps its HTTP cache, or None when
     ASYNCGH_NO_CACHE is set.
@@ -256,7 +265,8 @@ def _cache_storage(path: Path, limits: _CacheLimits) -> AsyncSqliteStorage:
 
 class _TokenTransport(httpx2.AsyncBaseTransport):
     """Adds the bearer token beneath the cache, so stored requests never
-    carry it and the cache file holds no credential.
+    carry it and the cache file holds no credential. Only for GitHub's API:
+    a redirect to another host must not take the token with it.
     """
 
     def __init__(self, token: str, inner: httpx2.AsyncBaseTransport) -> None:
@@ -265,7 +275,8 @@ class _TokenTransport(httpx2.AsyncBaseTransport):
 
     @override
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-        request.headers["Authorization"] = f"Bearer {self._token}"
+        if str(request.url).startswith(f"{API_BASE}/"):
+            request.headers["Authorization"] = f"Bearer {self._token}"
         return await self._inner.handle_async_request(request)
 
     @override
@@ -379,7 +390,14 @@ class GitHubClient:
         url = path if path.startswith("http") else f"{API_BASE}{path}"
         http = await self._get_http()
         try:
-            return await http.request(method, url, json=json, params=params)
+            return await http.request(
+                method,
+                url,
+                json=json,
+                params=params,
+                # Following a redirected write could resend it as a GET.
+                follow_redirects=method.upper() == "GET",
+            )
         except httpx2.TransportError:
             raise
         except httpx2.HTTPError as exc:
@@ -398,6 +416,9 @@ class GitHubClient:
         Transport errors and transient statuses (429, 5xx) are retried up to
         max_retries times, honouring `Retry-After`. GitHub's writes here are
         idempotent (secret PUTs replace), so retrying any method is safe.
+
+        A GET follows redirects, as GitHub sends for a renamed repo. Any other
+        method returns the redirect.
 
         An exhausted primary rate limit raises GhRateLimitError.
         """
@@ -442,8 +463,7 @@ class GitHubClient:
         on success.
         """
         response = await self.api_raw(method, path, json=json, params=params)
-        if not response.is_success:
-            raise GhError(error_message(response), status_code=response.status_code)
+        raise_for_error(response)
         return response.json() if response.content else {}
 
     async def graphql(self, query: str, variables: dict | None = None) -> dict:
@@ -510,27 +530,37 @@ class GitHubClient:
         raise GhError("graphql retry loop exited without a response")  # unreachable
 
     async def paginated(
-        self, method: str, path: str, *, params: dict | None = None
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        key: str | None = None,
     ) -> list[dict]:
         """Concatenates every page's JSON array into one list.
+
+        `key` names the array for endpoints that wrap it in an object, such as
+        "items" for a search or "workflow_runs" for Actions runs. GitHub stops
+        at 1000 results for a search or a filtered run listing. A search that
+        GitHub reports as incomplete raises GhError.
 
         When the first response carries a `rel="last"` link the remaining
         pages are fetched concurrently; otherwise `rel="next"` is followed
         one page at a time.
         """
         first = await self._page(method, path, params)
-        items: list[dict] = list(first.json())
+        items = _page_items(first, key)
         next_url = first.links.get("next", {}).get("url")
         last_url = first.links.get("last", {}).get("url")
         if next_url and last_url:
             urls = _page_urls(next_url, last_url)
             pages = await asyncio.gather(*(self._page(method, u, None) for u in urls))
             for page in pages:
-                items.extend(page.json())
+                items.extend(_page_items(page, key))
             return items
         while next_url:
             response = await self._page(method, next_url, None)
-            items.extend(response.json())
+            items.extend(_page_items(response, key))
             next_url = response.links.get("next", {}).get("url")
         return items
 
@@ -538,9 +568,17 @@ class GitHubClient:
         self, method: str, url: str, params: dict | None
     ) -> httpx2.Response:
         response = await self.api_raw(method, url, params=params)
-        if not response.is_success:
-            raise GhError(error_message(response), status_code=response.status_code)
+        raise_for_error(response)
         return response
+
+
+def _page_items(response: httpx2.Response, key: str | None) -> list[dict]:
+    body = response.json()
+    if key is None:
+        return list(body)
+    if body.get("incomplete_results"):
+        raise GhError("GitHub timed out the search: its results are incomplete")
+    return list(body[key])
 
 
 def _page_urls(next_url: str, last_url: str) -> list[str]:
@@ -603,6 +641,6 @@ async def graphql(query: str, variables: dict | None = None) -> dict:
 
 
 async def paginated(
-    method: str, path: str, *, params: dict | None = None
+    method: str, path: str, *, params: dict | None = None, key: str | None = None
 ) -> list[dict]:
-    return await _get_default_client().paginated(method, path, params=params)
+    return await _get_default_client().paginated(method, path, params=params, key=key)
