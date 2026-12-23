@@ -152,7 +152,7 @@ async def test_pypi_implies_release_and_adds_a_trusted_publish_job(
     assert "skip-existing: true" in release
 
 
-async def test_publish_job_has_only_the_oidc_permission(tmp_path: Path) -> None:
+async def test_only_the_publish_job_holds_the_oidc_permission(tmp_path: Path) -> None:
     yaml = pytest.importorskip("yaml")
     target = tmp_path / "widget"
     await _run(target, pypi=True)
@@ -163,7 +163,10 @@ async def test_publish_job_has_only_the_oidc_permission(tmp_path: Path) -> None:
         "id-token": "write",
         "attestations": "write",
     }
-    assert workflow["jobs"]["publish-pypi"]["permissions"] == {"id-token": "write"}
+    publish = workflow["jobs"]["publish-pypi"]
+    assert publish["permissions"] == {"id-token": "write"}
+    assert not [step for step in publish["steps"] if "run" in step]
+    assert workflow["jobs"]["build-pypi"]["permissions"] == {"contents": "read"}
 
 
 async def test_release_without_pypi_publishes_nothing(tmp_path: Path) -> None:
@@ -401,7 +404,8 @@ async def test_publish_is_downstream_of_release_not_the_gate(tmp_path: Path) -> 
     target = tmp_path / "widget"
     await _run(target, pypi=True)
     jobs = _ci(target)["jobs"]
-    assert jobs["publish-pypi"]["needs"] == "release"
+    assert jobs["build-pypi"]["needs"] == "release"
+    assert jobs["publish-pypi"]["needs"] == "build-pypi"
     assert jobs["ci-gate"]["needs"] == ["hk"]
 
 
