@@ -45,6 +45,7 @@ async def test_minimal_scaffold_writes_baseline(tmp_path: Path) -> None:
     for name in (
         ".editorconfig",
         ".gitignore",
+        ".rumdl.toml",
         ".ryl.toml",
         "biome.json",
         "hk.pkl",
@@ -71,6 +72,13 @@ async def test_ryl_config_matches_the_fleet_copy(tmp_path: Path) -> None:
     await _run(target)
     fleet = (scaffold.REPO_ROOT / ".ryl.toml").read_text()
     assert (target / ".ryl.toml").read_text() == fleet
+
+
+async def test_rumdl_config_matches_the_fleet_copy(tmp_path: Path) -> None:
+    target = tmp_path / "widget"
+    await _run(target)
+    fleet = (scaffold.REPO_ROOT / ".rumdl.toml").read_text()
+    assert (target / ".rumdl.toml").read_text() == fleet
 
 
 async def test_biome_schema_tracks_canonical_biome_version(tmp_path: Path) -> None:
