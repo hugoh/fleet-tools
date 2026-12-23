@@ -2,7 +2,7 @@
 
 The fleet config data (`pages-domains.yaml`, `forks-include.yaml`,
 `branch-protection-exclude.yaml`, `required-check-ignore.yaml`,
-`release-bypass.yaml`, `release-tags.yaml`, `environments.yaml`,
+`release-bypass.yaml`, `environments.yaml`,
 `secrets.enc.yaml`, `variables.yaml`,
 `variables.enc.yaml`, `.sops.yaml`) is **not kept here** — it lives in a
 separate repo and is pointed at with `REPO_ADMIN_CONFIG_DIR`, which a wrapper

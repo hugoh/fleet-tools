@@ -144,20 +144,6 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   as a draft and publish it after the upload. To delete a bad tag, disable the
   ruleset first. Excluding a repo later leaves both in place.
 
-  Public repos listed in `config/release-tags.yaml` (`app_id`, `repos`) get two
-  more rulesets that only that GitHub App bypasses: `repo-admin: tag creation`
-  (nobody else creates a tag, admins included) and `repo-admin: major tags`
-  (nobody else moves or deletes `v4`, `v12`). List a repo only once its release
-  workflow uses the App, or its next release fails. Removing a repo from the
-  file leaves its rulesets in place: disable them on GitHub.
-
-  Repos listed in `config/release-bypass.yaml` (`app_id`, `repos`) get two
-  rulesets in place of classic protection: `repo-admin: merge gate` (PR and
-  required checks, bypassed by that GitHub App so it can push release commits)
-  and `repo-admin: history` (no force-push or deletion, no bypass). Classic
-  protection is removed only after both exist. Removing a repo from the file
-  leaves its rulesets in place.
-
 - **`environments sync [--dry-run]`** — creates the deployment environments in
   `config/environments.yaml` and sets which refs may deploy to each. Entries are
   `{name, repos, branches?, tags?, protected_branches?, reviewers?}`; with no
