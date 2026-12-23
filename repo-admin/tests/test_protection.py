@@ -234,6 +234,37 @@ async def test_check_run_contexts_drops_push_only_jobs(monkeypatch):
     assert contexts == ["test"]
 
 
+async def test_check_run_contexts_does_not_alias_push_only_jobs_to_older_prs(
+    monkeypatch,
+):
+    by_sha = {
+        "gated": [
+            _run("ci-gate", "success"),
+            _run("site / build", "success"),
+            _run("pages", "skipped"),
+        ],
+        "standalone": [
+            _run("ci-gate", "success"),
+            _run("pages / build", "success"),
+            _run("pages / deploy", "skipped"),
+        ],
+    }
+
+    async def fake_api_json(method, path, **k):
+        return _check_runs_response(by_sha[path.split("/commits/")[1].split("/")[0]])
+
+    monkeypatch.setattr(protection, "api_json", fake_api_json)
+    _patch_own_suites(monkeypatch, [1])
+    contexts = await protection._check_run_contexts(
+        "hugoh",
+        "repo",
+        ["gated", "standalone"],
+        gate_covered_jobs={"site"},
+        push_only_jobs={"pages"},
+    )
+    assert contexts == ["ci-gate"]
+
+
 async def test_push_only_jobs_follows_event_if_and_needs(monkeypatch):
     async def fake_docs(owner, name, ref):
         return [

@@ -340,7 +340,8 @@ async def _check_run_contexts(
     posts again once the dependency passes -- leaving future PRs stuck
     pending forever. So a bare, skipped name is replaced with a composite
     alias ("<name> / ...") if one shows up, actually run, anywhere in a
-    short recent-PR window.
+    short recent-PR window. A push-only job is skipped on every PR by design, so
+    it gets no alias: an older PR may show one from before the job was push-only.
     """
     own_reusable_job_prefixes = own_reusable_job_prefixes or set()
     runs_by_sha = dict(
@@ -364,7 +365,9 @@ async def _check_run_contexts(
     suspect = {
         run["name"]
         for run in latest_runs
-        if run["conclusion"] == "skipped" and " / " not in run["name"]
+        if run["conclusion"] == "skipped"
+        and " / " not in run["name"]
+        and run["name"] not in (push_only_jobs or set())
     }
     if not suspect:
         return _finalize_contexts(contexts, gate_covered_jobs, push_only_jobs)
