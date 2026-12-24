@@ -94,7 +94,6 @@ OVERLAYS: tuple[tuple[str, str], ...] = (
     ("release", "release"),
     ("pages", "pages"),
     ("action", "action"),
-    ("private", "private"),
 )
 
 
@@ -348,8 +347,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--private",
         action="store_true",
-        help="private repo: spend fewer Actions minutes (secret scan inside hk, "
-        "no ci-gate without a release, Renovate rebases only on conflict)",
+        help="private repo: spend fewer Actions minutes (no ci-gate without a "
+        "release, Renovate rebases only on conflict)",
     )
     p.add_argument("--pages", action="store_true", help="add pages.yml")
     p.add_argument(

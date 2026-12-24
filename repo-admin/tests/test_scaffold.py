@@ -436,12 +436,12 @@ async def test_private_renovate_extends_the_private_preset(tmp_path: Path) -> No
     ]
 
 
-async def test_private_ci_is_one_job_that_also_scans(tmp_path: Path) -> None:
+async def test_private_ci_is_one_job(tmp_path: Path) -> None:
     target = tmp_path / "widget"
     await _run(target, private=True)
     jobs = _ci(target)["jobs"]
     assert list(jobs) == ["hk"]
-    assert jobs["hk"]["with"] == {"secret-scan": True}
+    assert "with" not in jobs["hk"]
 
 
 async def test_private_release_keeps_the_gate(tmp_path: Path) -> None:
@@ -451,17 +451,7 @@ async def test_private_release_keeps_the_gate(tmp_path: Path) -> None:
     assert list(jobs) == ["hk", "ci-gate", "release"]
 
 
-async def test_private_keeps_a_scheduled_full_history_scan(tmp_path: Path) -> None:
-    yaml = pytest.importorskip("yaml")
-    target = tmp_path / "widget"
-    await _run(target, private=True)
-    scan = yaml.safe_load((target / ".github/workflows/secret-scan.yml").read_text())
-    # YAML 1.1 reads the `on` key as True
-    assert list(scan[True]) == ["schedule", "workflow_dispatch"]
-
-
-async def test_public_scaffold_has_no_secret_scan_caller(tmp_path: Path) -> None:
+async def test_public_ci_passes_hk_no_inputs(tmp_path: Path) -> None:
     target = tmp_path / "widget"
     await _run(target)
-    assert not (target / ".github/workflows/secret-scan.yml").exists()
     assert "with" not in _ci(target)["jobs"]["hk"]

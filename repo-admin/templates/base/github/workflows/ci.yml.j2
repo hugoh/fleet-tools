@@ -33,11 +33,8 @@ jobs:
       contents: read
       packages: read
       statuses: write
-<% if private or pre_hk or apt_packages %>
+<% if pre_hk or apt_packages %>
     with:
-<% if private %>
-      secret-scan: true
-<% endif %>
 <% if pre_hk %>
       pre-hk: << pre_hk >>
 <% endif %>

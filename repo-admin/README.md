@@ -39,8 +39,8 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   plus the workflow callers the feature flags ask for (`--release`,
   `--pypi`, `--pages`, `--action`; `ci.yml` holds `hk`,
   the `ci-gate` job and, with `--release`, the release jobs that wait on it;
-  `--private` saves Actions minutes: `hk` also runs the secret scan, `ci-gate`
-  is kept only for a release, and Renovate rebases only on conflict),
+  `--private` saves Actions minutes: `ci-gate` is kept only for a release, and
+  Renovate rebases only on conflict),
   then `jj git init`. One-shot,
   not `copier update`: after this Renovate keeps every version line current
   (the repo inherits `github>hugoh/renovate-config`). Tool versions in the
