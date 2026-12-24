@@ -30,7 +30,7 @@ hooks {
         steps = linters
     }
     ["pre-push"] {
-        steps = linters
+        steps = (linters) { ...Base.pre_push }
     }
     ["check"] {
         steps = linters
