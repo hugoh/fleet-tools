@@ -28,7 +28,7 @@ Run from `fleet-tools/`:
 
 | File | Purpose | Notes |
 |---|---|---|
-| `.github/workflows/ci.yml` | lint / conventional-commit check, the `ci-gate` job and (with `--release`) tag + GitHub release | `hk` is a thin caller of `hugoh/gh-workflows/.github/workflows/hk.yml` (main inputs: `pre-hk`, `apt-packages`, `fetch-depth`, `secret-scan`); `ci-gate` aggregates every job that must pass with [`re-actors/alls-green`](https://github.com/re-actors/alls-green); `release` is a thin caller of `hugoh/gh-workflows/.github/workflows/release.yml` (`hugoh/cog-bump` + `gh release create`) that `needs: ci-gate`; with `--pypi`, also `build-pypi` and `publish-pypi` jobs (trusted publishing, see below); **omit the release job** if the repo isn't released |
+| `.github/workflows/ci.yml` | lint / conventional-commit check, the `ci-gate` job and (with `--release`) tag + GitHub release | `hk` is a thin caller of `hugoh/gh-workflows/.github/workflows/hk.yml` (main inputs: `pre-hk`, `apt-packages`, `fetch-depth`); `ci-gate` aggregates every job that must pass with [`re-actors/alls-green`](https://github.com/re-actors/alls-green); `release` is a thin caller of `hugoh/gh-workflows/.github/workflows/release.yml` (`hugoh/cog-bump` + `gh release create`) that `needs: ci-gate`; with `--pypi`, also `build-pypi` and `publish-pypi` jobs (trusted publishing, see below); **omit the release job** if the repo isn't released |
 | `.renovaterc.json` | dependency updates | `{"extends": ["github>hugoh/renovate-config"]}` — nothing else unless the repo needs an override |
 | `hk.pkl` | lint ruleset | amends `jdx/hk`, imports `hugoh/hk-config` |
 | `mise.toml` | toolchain | repo-specific tools; `hk` line is Renovate-managed via hk-config's preset |
@@ -142,8 +142,8 @@ gh repo create hugoh/my-new-repo --private --source ../my-new-repo --push
 ./repo-admin.sh sync my-new-repo     # merge / protection / security
 ```
 
-Flags: `--private` (fewer Actions minutes: secret scan inside `hk`, `ci-gate`
-only with `--release`, Renovate rebases only on conflict), `--release`,
+Flags: `--private` (fewer Actions minutes: `ci-gate` only with
+`--release`, Renovate rebases only on conflict), `--release`,
 `--pypi` (implies `--release`; PyPI publish job +
 `package-check`), `--pypi-publish-ref`, `--alls-green-ref`, `--pages`, `--action`
 (Marketplace/action repo — adds `action.yml` + major-tag move),
