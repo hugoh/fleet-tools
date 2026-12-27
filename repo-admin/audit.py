@@ -28,6 +28,7 @@ class RepoAudit:
     unlisted: list[str] = field(default_factory=list)
     gate_not_required: bool = False
     red: list[str] = field(default_factory=list)
+    error: str = ""
 
 
 def _is_release(key: str, job: dict) -> bool:
@@ -59,7 +60,11 @@ def _callable_only(doc: dict) -> bool:
 
 
 def audit_workflows(
-    docs: list[dict], required: list[str], ignored: frozenset[str] = frozenset()
+    docs: list[dict],
+    required: list[str],
+    ignored: frozenset[str] = frozenset(),
+    *,
+    branch: str,
 ) -> RepoAudit:
     report = RepoAudit()
     for doc in docs:
@@ -77,7 +82,7 @@ def audit_workflows(
             report.gate_not_required = True
     report.ungated.sort()
     report.needs_gated.sort()
-    report.unlisted = [job for job in ungated_jobs(docs) if job not in ignored]
+    report.unlisted = [job for job in ungated_jobs(docs, branch) if job not in ignored]
     return report
 
 
@@ -124,4 +129,8 @@ def summary_lines(audits: dict[str, RepoAudit]) -> list[str]:
         lines.append(f"Jobs a pull request can merge without: {text}")
     if text := _repos_with_jobs(audits, "red"):
         lines.append(f"Red default branch: {text}")
+    if text := ", ".join(
+        f"{n} ({a.error})" for n, a in sorted(audits.items()) if a.error
+    ):
+        lines.append(f"Not audited: {text}")
     return lines

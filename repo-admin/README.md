@@ -83,7 +83,8 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   `if: always()` aggregator over `needs:`), and `semantic-pr` checks the PR
   title. Every `*-gate` job and `semantic-pr` that runs on all pull requests is
   required, and nothing else is. A gate in a workflow with a `paths` filter is
-  not: a PR it skips would wait for it forever. A check about to be added that
+  not: a PR it skips would wait for it forever. Nor is one whose `branches`
+  filter leaves out the default branch. A check about to be added that
   none of the recent PRs reported is held back, for the same reason. A repo
   without a gate job keeps the checks it already requires and is listed in the
   summary.
@@ -110,7 +111,8 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   required check waiting on them, so that a PR can merge while they fail (left
   out for private repos whose plan disallows protection); and workflows whose
   latest run on the default branch failed (workflows whose file was deleted, and
-  GitHub-managed ones such as CodeQL, are ignored). Reusable workflows that only
+  GitHub-managed ones such as CodeQL, are ignored). A repo GitHub refuses to
+  show is listed as not audited. Reusable workflows that only
   run via `workflow_call` are not audited: their caller gates them. It costs a
   few extra API calls per repo.
 
@@ -140,8 +142,8 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   account's plan doesn't include; such repos are reported as unavailable,
   not failed, as are repos with no CodeQL-supported language).
 
-- **`sync [--dry-run]`** — runs `merge sync`, `features sync`, `protection sync`,
-  `security sync`, then `pages sync` in sequence, with `merge sync`'s
+- **`sync [--dry-run]`** — runs `merge sync`, `features sync`, `environments sync`,
+  `protection sync`, `security sync`, then `pages sync` in sequence, with `merge sync`'s
   squash-title step moved to just after `protection sync` so a repo that
   newly gets `semantic-pr` required is fully set up in one run. One command failing
   doesn't stop the others; the exit code is nonzero if any of them failed.
@@ -227,7 +229,7 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   `secrets.*` / `vars.*` its `.github/workflows/` reference (fetched from
   GitHub, so the list can't drift from the workflow file), binds `REPO` in
   `config/secrets.enc.yaml` (a new secret name gets a fresh binding with the
-  prompted value; an existing one adds `REPO` to its first binding) and adds
+  prompted value; an existing one adds `REPO` to its first binding without an `environment`) and adds
   it to `config/variables.yaml`, prompting (hidden for secrets) for any
   value not already stored and writing it back through `sops`. A secret left
   blank is skipped, and comments in `config/variables.yaml` are kept. Populating

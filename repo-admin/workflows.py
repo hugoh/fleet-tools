@@ -5,6 +5,7 @@ pull request runs. Pure functions of data, shared by `required_checks` and `audi
 from __future__ import annotations
 
 import re
+from fnmatch import fnmatchcase
 
 GATE_JOB = re.compile(r"(^|-)gate$")
 
@@ -95,15 +96,39 @@ def push_only_jobs(jobs: dict[str, dict]) -> set[str]:
     }
 
 
-def runs_on_every_pull_request(doc: dict) -> bool:
-    """False for a path-filtered trigger too: a check it posts is missing from
-    the pull requests it skips, which would leave them waiting for it forever.
+def _pull_request_options(doc: dict) -> dict:
+    on = doc.get("on", doc.get(True))
+    options = on.get("pull_request") if isinstance(on, dict) else None
+    return options if isinstance(options, dict) else {}
+
+
+def _patterns(value: str | list[str]) -> list[str]:
+    return [value] if isinstance(value, str) else value
+
+
+def runs_on_pull_requests_to(doc: dict, branch: str) -> bool:
+    """Whether a pull request into `branch` can trigger the workflow. As on
+    GitHub, the last of the `branches` patterns that matches decides.
     """
     if "pull_request" not in triggers(doc):
         return False
-    on = doc.get("on", doc.get(True))
-    options = on.get("pull_request") if isinstance(on, dict) else None
-    return not (
-        isinstance(options, dict)
-        and (options.get("paths") or options.get("paths-ignore"))
+    options = _pull_request_options(doc)
+    if ignored := options.get("branches-ignore"):
+        return not any(fnmatchcase(branch, p) for p in _patterns(ignored))
+    if not (wanted := options.get("branches")):
+        return True
+    matching = [
+        p for p in _patterns(wanted) if fnmatchcase(branch, p.removeprefix("!"))
+    ]
+    return bool(matching) and not matching[-1].startswith("!")
+
+
+def runs_on_every_pull_request(doc: dict, branch: str) -> bool:
+    """Whether every pull request into `branch` triggers the workflow. False for
+    a path-filtered trigger: a check it posts is missing from the pull requests
+    it skips, which would leave them waiting for it forever.
+    """
+    options = _pull_request_options(doc)
+    return runs_on_pull_requests_to(doc, branch) and not (
+        options.get("paths") or options.get("paths-ignore")
     )

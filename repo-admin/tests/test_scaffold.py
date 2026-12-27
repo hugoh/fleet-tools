@@ -284,7 +284,10 @@ async def test_pages_deploy_waits_for_the_gate(tmp_path: Path, private: bool) ->
     assert jobs["ci-gate"]["needs"] == ["hk", "site"]
     assert jobs["pages"]["needs"] == "ci-gate"
     assert jobs["site"]["with"] == {"path": "public"}
-    assert audit.audit_workflows([doc], required=["ci-gate"]) == audit.RepoAudit()
+    assert (
+        audit.audit_workflows([doc], branch="main", required=["ci-gate"])
+        == audit.RepoAudit()
+    )
 
 
 def test_scaffolded_repo_passes_arbitre(tmp_path: Path) -> None:

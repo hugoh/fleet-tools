@@ -5,6 +5,8 @@ Environments the file doesn't name are left alone.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from lib import (
     Repo,
     RepoResult,
@@ -44,7 +46,7 @@ async def _reviewer_settings(logins: list[str]) -> dict:
 
 
 async def _stale(owner: str, repo: str, name: str, spec: dict) -> list[Write]:
-    base = f"/repos/{owner}/{repo}/environments/{name}"
+    base = f"/repos/{owner}/{repo}/environments/{quote(name, safe='')}"
     policies = f"{base}/deployment-branch-policies"
     wanted = [("branch", ref) for ref in spec.get("branches", [])]
     wanted += [("tag", ref) for ref in spec.get("tags", [])]
