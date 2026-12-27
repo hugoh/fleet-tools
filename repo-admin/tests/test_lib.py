@@ -517,7 +517,7 @@ not_ours: ${{ needs.setup.outputs.secrets.NOPE }} secrets.ALSO_NOPE
     ("spec", "where"),
     [
         ([{"repos": ["r"], "value": ["hunter2"]}], "NAME.0.value"),
-        ([{"repos": ["r"], "value": "hunter2", "enviroment": "x"}], "NAME.0.enviro"),
+        ([{"repos": ["r"], "value": "hunter2", "env": "x"}], "NAME.0.env"),
         ("hunter2", "NAME"),
     ],
 )
