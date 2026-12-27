@@ -14,7 +14,7 @@ Usage:
       [--tests {none,python}] [--shell]
       [--apt-packages "pkg ..."] [--pre-hk CMD] [--default-branch B]
       [--gh-workflows-ref REF] [--pypi-publish-ref REF]
-      [--alls-green-ref REF] [--pages-dir DIR] [--pages-build-cmd CMD]
+      [--alls-green-ref REF] [--pages-dir DIR]
       [--force] [--no-pin] [--dry-run]
 """
 
@@ -92,7 +92,6 @@ def _tools_block(
 OVERLAYS: tuple[tuple[str, str], ...] = (
     ("base", ""),
     ("release", "release"),
-    ("pages", "pages"),
     ("action", "action"),
 )
 
@@ -197,7 +196,7 @@ def _context(args: argparse.Namespace, name: str) -> dict[str, object]:
         "apt_packages": args.apt_packages or "",
         "pre_hk": args.pre_hk or "",
         "pages_dir": args.pages_dir,
-        "pages_build_cmd": args.pages_build_cmd,
+        "pages": bool(args.pages),
         "hk_version": hk_version,
         "hk_config_version": hk_config_version,
         "tools_block": tools_block,
@@ -350,7 +349,12 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         help="private repo: spend fewer Actions minutes (no ci-gate without a "
         "release, Renovate rebases only on conflict)",
     )
-    p.add_argument("--pages", action="store_true", help="add pages.yml")
+    p.add_argument(
+        "--pages",
+        action="store_true",
+        help="build the site with the repo's own `mise run pages-build` task and "
+        "deploy it after ci-gate",
+    )
     p.add_argument(
         "--action",
         action="store_true",
@@ -375,11 +379,6 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         help="pin for hugoh/gh-workflows (default: latest release)",
     )
     p.add_argument("--pages-dir", default="site", help="dir to publish (with --pages)")
-    p.add_argument(
-        "--pages-build-cmd",
-        default="mise run pages-build",
-        help="build command (with --pages)",
-    )
     p.add_argument(
         "--alls-green-ref",
         help="re-actors/alls-green ref for the ci-gate job (default: latest release)",

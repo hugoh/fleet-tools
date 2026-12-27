@@ -8,7 +8,6 @@ gets. See [`../../docs/repo-setup.md`](../../docs/repo-setup.md).
 ```text
 base/               always rendered
 release/            --release
-pages/              --pages
 action/             --action
 ```
 

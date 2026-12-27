@@ -3,6 +3,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import audit
 import pytest
 import scaffold
 
@@ -25,7 +26,6 @@ def _args(path: Path, **overrides: object) -> argparse.Namespace:
         "default_branch": "main",
         "gh_workflows_ref": "deadbeef1234 # v1.99.0",
         "pages_dir": "site",
-        "pages_build_cmd": "mise run pages-build",
         "force": None,
         "no_pin": True,
         "dry_run": False,
@@ -271,6 +271,20 @@ async def test_rendered_workflows_are_valid_yaml(tmp_path: Path) -> None:
     await _run(target, pypi=True, pages=True)
     for wf in (target / ".github/workflows").glob("*.yml"):
         yaml.safe_load(wf.read_text())
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_pages_deploy_waits_for_the_gate(tmp_path: Path, private: bool) -> None:
+    yaml = pytest.importorskip("yaml")
+    target = tmp_path / "widget"
+    await _run(target, pages=True, pages_dir="public", private=private)
+    assert not (target / ".github/workflows/pages.yml").exists()
+    doc = yaml.safe_load((target / ".github/workflows/ci.yml").read_text())
+    jobs = doc["jobs"]
+    assert jobs["ci-gate"]["needs"] == ["hk", "site"]
+    assert jobs["pages"]["needs"] == "ci-gate"
+    assert jobs["site"]["with"] == {"path": "public"}
+    assert audit.audit_workflows([doc], required=["ci-gate"]) == audit.RepoAudit()
 
 
 def test_scaffolded_repo_passes_arbitre(tmp_path: Path) -> None:

@@ -27,6 +27,7 @@ def _worker(
     classic=True,
     post_code=201,
     contexts=CHECKS,
+    released=True,
 ):
     writes = []
     stored = {i: copy.deepcopy(rs) for i, rs in enumerate(existing, start=1)}
@@ -38,7 +39,8 @@ def _worker(
         return []
 
     async def fake_matching(owner, name, default_branch):
-        return [rs for rs in stored.values() if protection._ruleset_contexts(rs)], []
+        found = [{**rs, "id": i} for i, rs in stored.items()]
+        return [rs for rs in found if protection._ruleset_contexts(rs)], []
 
     async def fake_api_raw(method, path, **kwargs):
         if method != "GET":
@@ -68,7 +70,7 @@ def _worker(
     worker = protection.make_branch_protection_worker(
         "hugoh",
         dry_run,
-        release_apps={"repo": APP_ID},
+        release_apps={"repo": APP_ID} if released else {},
     )
     return worker, writes
 
@@ -121,6 +123,27 @@ async def test_repairs_a_drifted_bypass(monkeypatch):
     worker, writes = _worker(monkeypatch, existing=existing, classic=False)
     await worker(REPO)
     assert [(m, p) for m, p, _ in writes] == [("PUT", "rulesets/2")]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_a_repo_dropped_from_the_config_loses_its_bypass(monkeypatch, dry_run):
+    worker, writes = _worker(
+        monkeypatch,
+        existing=_desired(),
+        classic=False,
+        released=False,
+        dry_run=dry_run,
+    )
+    result = await worker(REPO)
+    assert result.status == Status.OK
+    assert "release bypass revoked" in result.line
+    if dry_run:
+        assert writes == []
+        return
+    [(method, path, body)] = writes
+    assert (method, path) == ("PUT", "rulesets/1")
+    assert body["bypass_actors"] == []
+    assert body["rules"] == _desired()[0]["rules"]
 
 
 async def test_rejected_ruleset_keeps_classic_protection(monkeypatch):

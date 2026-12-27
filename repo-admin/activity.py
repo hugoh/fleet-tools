@@ -55,6 +55,8 @@ async def _fetch_repo_commit_dates(
                     "page": str(page),
                 },
             )
+        if response.status_code == 409:  # the repo has no commits at all
+            break
         raise_for_error(response)
         items = response.json()
         if not items:

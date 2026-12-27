@@ -253,20 +253,32 @@ def _ruleset_contexts(ruleset: dict) -> list[str]:
     return sorted(entry["context"] for entry in checks)
 
 
+def _has_revoked_bypass(ruleset: dict) -> bool:
+    """The merge gate of a repo that is no longer in release-bypass.yaml still
+    lets the release App through. A repo that is in there never gets here: it
+    goes through `_reconcile_release`.
+    """
+    return ruleset.get("name") == release_bypass.GATE_NAME and bool(
+        ruleset.get("bypass_actors")
+    )
+
+
 def _ruleset_up_to_date(ruleset: dict, contexts: list[str]) -> bool:
     rule = _ruleset_checks_rule(ruleset)
     if rule is None:
         return False
     params = rule.get("parameters") or {}
     return (
-        _ruleset_contexts(ruleset) == sorted(contexts)
+        not _has_revoked_bypass(ruleset)
+        and _ruleset_contexts(ruleset) == sorted(contexts)
         and params.get("strict_required_status_checks_policy") is True
     )
 
 
 def ruleset_checks_payload(ruleset: dict, contexts: list[str]) -> dict:
     """The whole-object PUT body for a ruleset with only its
-    `required_status_checks` rule mutated to require `contexts`.
+    `required_status_checks` rule mutated to require `contexts`, and a revoked
+    release bypass dropped.
 
     Everything else -- `bypass_actors`, `conditions`, other rule types, name,
     enforcement -- is carried through verbatim from the fetched object.
@@ -295,6 +307,8 @@ def ruleset_checks_payload(ruleset: dict, contexts: list[str]) -> dict:
             new_entries.append({"context": context})
     params["required_status_checks"] = new_entries
     params["strict_required_status_checks_policy"] = True
+    if _has_revoked_bypass(updated):
+        updated["bypass_actors"] = []
     return {key: updated[key] for key in _RULESET_ROUND_TRIP_FIELDS if key in updated}
 
 
@@ -668,6 +682,8 @@ def _result(plan: _Plan, *, applied: bool, verbose: bool = False) -> RepoResult:
 
 def _change_description(plan: _Plan, *, applied: bool) -> str:
     changes = _changes(plan.existing, plan.contexts)
+    if any(_has_revoked_bypass(rs) for rs in plan.target.repo_rulesets):
+        changes += ", release bypass revoked"
     if plan.create_ruleset:
         return f"{'created' if applied else 'would create'} ruleset: {changes}"
     mechanism = plan.target.mechanism
@@ -825,7 +841,10 @@ def make_branch_unprotect_worker(owner: str, dry_run: bool):
 
     async def worker(repo: Repo) -> RepoResult:
         response = await api_raw("GET", path(repo))
-        if response.status_code == 404:
+        # A private repo whose plan has no branch protection answers 403.
+        if response.status_code == 404 or (
+            repo.is_private and response.status_code == 403
+        ):
             line = result_line(
                 repo.name, "already unprotected (excluded)", Status.UNCHANGED
             )

@@ -143,9 +143,11 @@ gh repo create hugoh/my-new-repo --private --source ../my-new-repo --push
 ```
 
 Flags: `--private` (fewer Actions minutes: `ci-gate` only with
-`--release`, Renovate rebases only on conflict), `--release`,
+`--release` or `--pages`, Renovate rebases only on conflict), `--release`,
 `--pypi` (implies `--release`; PyPI publish job +
-`package-check`), `--pypi-publish-ref`, `--alls-green-ref`, `--pages`, `--action`
+`package-check`), `--pypi-publish-ref`, `--alls-green-ref`,
+`--pages` (builds with the repo's `mise run pages-build` task, deploys after
+`ci-gate`), `--action`
 (Marketplace/action repo — adds `action.yml` + major-tag move),
 `--tests {none,python}`, `--shell`, `--apt-packages`,
 `--pre-hk`, `--default-branch`. `--dry-run` to preview. Templates live in
