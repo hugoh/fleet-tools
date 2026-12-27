@@ -54,6 +54,11 @@ retries per `GitHubClient` instance; there is no wall-clock timeout, so a
 minute-long `Retry-After` is honoured in full. When the retries are spent the
 last response is returned unchanged for the caller to judge.
 
+Rate limits are the exception: they raise `GhRateLimitError`, from `api_raw` and
+`graphql()` alike, so their 403 can't pass for a permission error. An exhausted
+primary limit raises at once (its reset can be an hour away), a secondary limit
+once the retries are spent.
+
 `graphql()` retries the same cases (transport errors, 429/5xx) plus one more,
 in the same single retry loop: GitHub answers GraphQL rate limiting with HTTP
 200 and an `errors[].type == "RATE_LIMITED"` body, invisible to a

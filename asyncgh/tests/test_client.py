@@ -571,6 +571,60 @@ async def test_api_raw_raises_rate_limit_error_when_primary_limit_exhausted(
     assert route.call_count == 1
 
 
+_EXHAUSTED = {"x-ratelimit-remaining": "0"}
+
+
+async def test_an_exhausted_primary_limit_sent_as_429_is_not_retried(
+    httpx2_mock: respx.Router,
+):
+    route = httpx2_mock.get(f"{API_BASE}/x").mock(
+        return_value=httpx.Response(
+            429, json={"message": "API rate limit exceeded"}, headers=_EXHAUSTED
+        )
+    )
+    with pytest.raises(client.GhRateLimitError):
+        await api_raw("GET", "/x")
+    assert route.call_count == 1
+
+
+async def test_api_raw_raises_when_a_secondary_limit_outlasts_the_retries(
+    httpx2_mock: respx.Router,
+):
+    route = httpx2_mock.get(f"{API_BASE}/x").mock(
+        return_value=httpx.Response(403, json=_SECONDARY_LIMIT_BODY)
+    )
+    with pytest.raises(client.GhRateLimitError, match="secondary rate limit") as exc:
+        await api_raw("GET", "/x")
+    assert exc.value.status_code == 403
+    assert route.call_count == client.DEFAULT_MAX_RETRIES + 1
+
+
+@pytest.mark.parametrize(
+    ("response", "calls"),
+    [
+        (httpx.Response(403, json={"message": "limit"}, headers=_EXHAUSTED), 1),
+        (
+            httpx.Response(
+                200, json={"errors": [{"type": "RATE_LIMITED"}]}, headers=_EXHAUSTED
+            ),
+            1,
+        ),
+        (httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]}), 4),
+        (
+            httpx.Response(403, json={"message": "You hit a secondary rate limit"}),
+            4,
+        ),
+    ],
+)
+async def test_graphql_raises_rate_limit_error(
+    httpx2_mock: respx.Router, response, calls
+):
+    route = httpx2_mock.post(f"{API_BASE}/graphql").mock(return_value=response)
+    with pytest.raises(client.GhRateLimitError):
+        await graphql("query { ok }")
+    assert route.call_count == calls
+
+
 async def test_api_raw_returns_plain_403_without_exhausted_limit(
     httpx2_mock: respx.Router,
 ):
