@@ -122,6 +122,8 @@ async def run_parallel[Target: HasName, R: ResultLike](
     `jobs`/`verbose`/`dry_run`/`error_cls`/`fatal` are keyword-only so a bare
     positional bool at a call site can't be misread as one or the other.
     """
+    if jobs < 1:
+        raise ValueError(f"jobs must be at least 1, got {jobs}")
     results: list[R] = []
     failed_names: list[str] = []
     fatal_errors: list[Exception] = []
