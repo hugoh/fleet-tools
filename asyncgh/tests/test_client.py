@@ -729,3 +729,39 @@ async def test_paginated_refuses_an_incomplete_search(httpx2_mock: respx.Router)
     )
     with pytest.raises(GhError, match="incomplete"):
         await paginated("GET", "/search/repositories", key="items")
+
+
+async def test_a_url_on_another_host_does_not_get_the_token(
+    httpx2_mock: respx.Router, tmp_path
+):
+    other = httpx2_mock.get("https://other.test/x").mock(
+        return_value=httpx.Response(200, json={})
+    )
+    for cache_path in (None, tmp_path / "c"):
+        async with GitHubClient(cache_path=cache_path) as gh:
+            await gh.api_json("GET", "https://other.test/x")
+    assert other.call_count == 2
+    assert all("authorization" not in c.request.headers for c in other.calls)
+
+
+@pytest.mark.parametrize(
+    ("failure", "calls"),
+    [
+        (httpx.Response(502), 1),
+        (httpx2.ReadTimeout("slow"), 1),
+        (httpx2.ConnectError("down"), 4),
+        (httpx.Response(429), 4),
+    ],
+)
+async def test_a_post_is_only_resent_when_github_cannot_have_acted_on_it(
+    httpx2_mock: respx.Router, failure, calls
+):
+    route = httpx2_mock.post(f"{API_BASE}/x")
+    if isinstance(failure, Exception):
+        route.mock(side_effect=failure)
+        with pytest.raises(GhError):
+            await api_raw("POST", "/x")
+    else:
+        route.mock(return_value=failure)
+        await api_raw("POST", "/x")
+    assert route.call_count == calls

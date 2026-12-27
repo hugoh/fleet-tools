@@ -8,7 +8,7 @@ import asyncio
 import os
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self, override
@@ -75,9 +75,12 @@ def _auth_token() -> str:
     already solved by `gh auth login`, so this reuses that instead of
     managing a separate credential.
     """
-    result = subprocess.run(
-        ["gh", "auth", "token"], capture_output=True, text=True, check=False
-    )
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "token"], capture_output=True, text=True, check=False
+        )
+    except FileNotFoundError as exc:
+        raise GhError("gh not found on PATH: install it, or pass a token") from exc
     if result.returncode != 0:
         raise GhError(f"gh auth token failed: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -130,6 +133,18 @@ def _is_retryable(response: httpx2.Response) -> bool:
     if _is_primary_rate_limit(response):
         return False
     return response.status_code in RETRY_STATUSES or _is_secondary_rate_limit(response)
+
+
+def _should_retry_post(exc: BaseException) -> bool | float:
+    """Like _should_retry, but never resends a POST that GitHub may have acted
+    on: only one it turned down for a rate limit, or that never reached it.
+    """
+    if isinstance(exc, httpx2.HTTPStatusError):
+        limited = exc.response.status_code == 429 or _is_secondary_rate_limit(
+            exc.response
+        )
+        return limited and _should_retry(exc)
+    return isinstance(exc, (httpx2.ConnectError, httpx2.ConnectTimeout))
 
 
 def _should_retry(exc: BaseException) -> bool | float:
@@ -269,6 +284,25 @@ def _cache_storage(path: Path, limits: _CacheLimits) -> AsyncSqliteStorage:
     )
 
 
+def _is_api_url(url: httpx2.URL) -> bool:
+    return str(url).startswith(f"{API_BASE}/")
+
+
+class _TokenAuth(httpx2.Auth):
+    """Adds the bearer token to requests for GitHub's API and no other host."""
+
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    @override
+    def auth_flow(
+        self, request: httpx2.Request
+    ) -> Generator[httpx2.Request, httpx2.Response]:
+        if _is_api_url(request.url):
+            request.headers["Authorization"] = f"Bearer {self._token}"
+        yield request
+
+
 class _TokenTransport(httpx2.AsyncBaseTransport):
     """Adds the bearer token beneath the cache, so stored requests never
     carry it and the cache file holds no credential. Only for GitHub's API:
@@ -281,7 +315,7 @@ class _TokenTransport(httpx2.AsyncBaseTransport):
 
     @override
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-        if str(request.url).startswith(f"{API_BASE}/"):
+        if _is_api_url(request.url):
             request.headers["Authorization"] = f"Bearer {self._token}"
         return await self._inner.handle_async_request(request)
 
@@ -335,8 +369,9 @@ class GitHubClient:
                         "X-GitHub-Api-Version": "2022-11-28",
                     }
                     if self._cache_path is None:
-                        headers["Authorization"] = f"Bearer {token}"
-                        self._http = httpx2.AsyncClient(headers=headers, timeout=30)
+                        self._http = httpx2.AsyncClient(
+                            headers=headers, timeout=30, auth=_TokenAuth(token)
+                        )
                     else:
                         self._http = httpx2.AsyncClient(
                             headers={**headers, "Cache-Control": "no-cache"},
@@ -420,8 +455,9 @@ class GitHubClient:
         returned, not raised.
 
         Transport errors and transient statuses (429, 5xx) are retried up to
-        max_retries times, honouring `Retry-After`. GitHub's writes here are
-        idempotent (secret PUTs replace), so retrying any method is safe.
+        max_retries times, honouring `Retry-After`. A POST is only retried on
+        a rate limit or a failed connection: after any other failure GitHub
+        may already have created the resource.
 
         A GET follows redirects, as GitHub sends for a renamed repo. Any other
         method returns the redirect.
@@ -439,7 +475,7 @@ class GitHubClient:
     ) -> httpx2.Response:
         try:
             async for attempt in stamina.retry_context(
-                on=_should_retry,
+                on=_should_retry_post if method.upper() == "POST" else _should_retry,
                 attempts=self._max_retries + 1,
                 timeout=None,
                 wait_initial=RETRY_WAIT_INITIAL,
