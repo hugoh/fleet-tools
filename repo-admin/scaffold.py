@@ -340,8 +340,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--private",
         action="store_true",
-        help="private repo: spend fewer Actions minutes (no ci-gate without a "
-        "release, Renovate rebases only on conflict)",
+        help="private repo: spend fewer Actions minutes (without a release or "
+        "pages, no ci-gate and no run for a merged PR; fewer Renovate PRs)",
     )
     p.add_argument(
         "--pages",

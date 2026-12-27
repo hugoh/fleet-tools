@@ -142,8 +142,9 @@ gh repo create hugoh/my-new-repo --private --source ../my-new-repo --push
 ./repo-admin.sh sync my-new-repo     # merge / protection / security
 ```
 
-Flags: `--private` (fewer Actions minutes: `ci-gate` only with
-`--release` or `--pages`, Renovate rebases only on conflict), `--release`,
+Flags: `--private` (fewer Actions minutes: without `--release` or `--pages`
+there is no `ci-gate`, and the push of a merged PR isn't checked again; Renovate
+batches updates twice a month and rebases only on conflict), `--release`,
 `--pypi` (implies `--release`; PyPI publish job +
 `package-check`), `--pypi-publish-ref`, `--alls-green-ref`,
 `--pages` (builds with the repo's `mise run pages-build` task, deploys after
