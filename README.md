@@ -56,7 +56,12 @@ See [`repo-admin/README.md`](repo-admin/README.md) for the full command set and
 - To cut a pre-release, run `ci.yml` by hand on any branch with `prerelease` set
   to a new tag such as `asyncgh-v2.2.0-rc.1`. The `pypi-<pkg>` environment has to
   allow that branch to deploy.
-- Breaking changes on a `0.x` package bump the minor, not `1.0.0`; reach
-  `1.0.0` deliberately with `cog bump --package <pkg> --version 1.0.0`, then
-  push the tag.
+- The PR title becomes the commit that `cog` reads, and its type applies to
+  every package the PR touches: keep a PR to one package unless they all need the
+  same bump. `fix` and `perf` bump the patch, `feat` the minor; any other type
+  releases nothing. A breaking `!` bumps the major from `1.0.0` on.
+- On a `0.x` package, `!` counts for nothing: `fix!` is a patch, `feat!` a minor,
+  and `refactor!` or `build!` releases nothing. Reach `1.0.0` deliberately with
+  `cog bump --package <pkg> --version 1.0.0`, then push the tag and run `ci.yml`
+  by hand on `main` with `tag` set to it.
 - `repo-admin` — not published; run it from a checkout.
