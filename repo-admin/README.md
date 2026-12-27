@@ -41,8 +41,9 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   `--pypi`, `--pages`, `--action`; `ci.yml` holds `hk`,
   the `ci-gate` job and, with `--release` or `--pages`, the release and deploy
   jobs that wait on it; `--pages` builds with the repo's `pages-build` mise task;
-  `--private` saves Actions minutes: `ci-gate` is kept only for those jobs, and
-  Renovate rebases only on conflict),
+  `--private` saves Actions minutes: `ci-gate` is kept only for those jobs,
+  without them the push of a merged PR isn't checked again, and Renovate batches
+  updates twice a month and rebases only on conflict),
   then `jj git init`. One-shot,
   not `copier update`: after this Renovate keeps every version line current
   (the repo inherits `github>hugoh/renovate-config`). Tool versions in the

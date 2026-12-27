@@ -28,6 +28,12 @@ concurrency:
 
 jobs:
   hk:
+<% if private and not (release or pages) %>
+    # a pull request that GitHub merged was already checked by its own run
+    if: >-
+      !(github.event.head_commit.committer.username == 'web-flow'
+      && contains(github.event.head_commit.message, ' (#'))
+<% endif %>
     uses: hugoh/gh-workflows/.github/workflows/hk.yml@<< gh_workflows_ref >>
     permissions:
       contents: read

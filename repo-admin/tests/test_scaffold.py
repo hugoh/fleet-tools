@@ -461,6 +461,26 @@ async def test_private_ci_is_one_job(tmp_path: Path) -> None:
     assert "with" not in jobs["hk"]
 
 
+async def test_private_ci_skips_the_push_of_a_merged_pull_request(
+    tmp_path: Path,
+) -> None:
+    await _run(tmp_path / "widget", private=True)
+    condition = _ci(tmp_path / "widget")["jobs"]["hk"]["if"]
+    assert "committer.username == 'web-flow'" in condition
+    assert "contains(github.event.head_commit.message, ' (#')" in condition
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [{}, {"private": True, "release": True}, {"private": True, "pages": True}],
+)
+async def test_other_ci_checks_every_push(
+    tmp_path: Path, flags: dict[str, bool]
+) -> None:
+    await _run(tmp_path / "widget", **flags)
+    assert "if" not in _ci(tmp_path / "widget")["jobs"]["hk"]
+
+
 async def test_private_release_keeps_the_gate(tmp_path: Path) -> None:
     target = tmp_path / "widget"
     await _run(target, private=True, release=True)
