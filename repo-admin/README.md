@@ -8,8 +8,9 @@ subcommands, `gh`/`aws`/`docker`-style; repos are processed in parallel
 (`GH_JOBS`, default 12). Config data (the `config/*.yaml` files referenced
 below) lives under `repo-admin/config/` by default; set `REPO_ADMIN_CONFIG_DIR`
 to keep it in a separate repo, checked out and run through a wrapper that
-exports that variable. The stateless fetch-diff-apply reconcile loop each
-`sync` command runs on (`run_reconcile` / `run_parallel` / `Status`) lives in
+exports that variable. An unknown key or a value of the wrong type in one of
+those files is an error. The stateless fetch-diff-apply reconcile loop each
+`sync` command runs on (`run_parallel` / `Status`) lives in
 [`reconcilekit/`](../reconcilekit/README.md), a domain-agnostic uv-workspace
 package; the GitHub REST + GraphQL transport (`api_json` / `graphql` /
 pagination / auth via `gh`) lives in a second one,
@@ -86,27 +87,19 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   none of the recent PRs reported is held back, for the same reason. A repo
   without a gate job keeps the checks it already requires and is listed in the
   summary.
-  The required-checks gate is read and written
-  wherever it lives — classic branch protection, a repository ruleset's
-  `required_status_checks` rule, or both; a ruleset is updated via a
-  whole-object round-trip PUT that preserves `bypass_actors`, `conditions`,
-  and other rules. `evaluate`-mode, multiple-matching, and org-level
-  rulesets are reported for manual attention rather than guessed at.
+  The required-checks gate is read and written wherever it lives: classic branch
+  protection, an active repository ruleset with a `required_status_checks` rule,
+  or both. In a ruleset someone else made, only the required checks are changed.
+  More than one such ruleset on a repo is reported for manual attention rather
+  than guessed at. Organization rulesets are not looked at.
   `--dry-run` diffs each repo's current protection against the
   baseline and prints "unchanged: ..." or "would update", rather than just
   showing what would be required. `--clear-stale-checks` drops the required
   checks of a repo without a gate job, for one that genuinely retired its CI. A
-  private repo on a plan without classic branch-protection access instead gets
-  an equivalent branch **ruleset** where the plan allows one (Free does not for
-  private repos: the API returns 403, and the repo is reported as plan-gated):
-  required checks pinned to the Actions app, PR required, no force-push, no
-  deletion, with the account owner (repo-admin role) as a bypass actor so direct
-  pushes to the default branch still work — the deliberate difference from the
-  public repos, whose classic protection has no bypass. A plan-gated repo
-  without a gate job is still just reported, as is one that already has a branch
-  ruleset without a checks rule (add the gate there by hand). Repos listed in
-  `config/branch-protection-exclude.yaml` are skipped entirely — no classic
-  protection, no ruleset; override per-run with `GH_BRANCH_PROTECTION_EXCLUDE`.
+  private repo on a plan without branch protection (GitHub Free) is reported and
+  left alone. Repos listed in
+  `config/branch-protection-exclude.yaml` are not protected, and lose any classic
+  protection they have; override per-run with `GH_BRANCH_PROTECTION_EXCLUDE`.
   List a PR job that is housekeeping rather than a merge gate under its repo in
   `config/required-check-ignore.yaml` (a mapping of repo name to job or check
   names): it is never required, nor reported as a job outside the gate. The
@@ -236,7 +229,8 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   `config/secrets.enc.yaml` (a new secret name gets a fresh binding with the
   prompted value; an existing one adds `REPO` to its first binding) and adds
   it to `config/variables.yaml`, prompting (hidden for secrets) for any
-  value not already stored and writing it back through `sops`. Populating
+  value not already stored and writing it back through `sops`. A secret left
+  blank is skipped, and comments in `config/variables.yaml` are kept. Populating
   config and applying it stay separate — it finishes by printing the
   `secrets sync` / `variables sync` commands to run next. Replaces the old
   per-repo

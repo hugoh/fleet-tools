@@ -1,12 +1,11 @@
 import argparse
 import dataclasses
 
-import httpx
 import lib
 import protection
 import pytest
 import repo_admin
-from helpers import PRIVATE_REPO, REPO, _FakeResponse, _FakeResponseWithJson
+from helpers import PRIVATE_REPO, REPO, FakeGitHub, _FakeResponseWithJson
 from lib import GhError, Repo, Status
 
 
@@ -99,240 +98,11 @@ async def test_cmd_repos_list_does_not_require_a_match_with_no_repo_args(monkeyp
 # merge sync
 # ---------------------------------------------------------------------------
 
-
-def test_merge_settings_dry_run_line_up_to_date():
-    current = {
-        "allow_auto_merge": True,
-        "delete_branch_on_merge": True,
-        "allow_update_branch": True,
-    }
-    assert repo_admin.merge_settings_dry_run_line(
-        "repo", current, Status.UNCHANGED
-    ) == (f"{'repo':<30} unchanged: {current}")
-
-
-def test_merge_settings_dry_run_line_lists_disabled_in_field_order():
-    current = {
-        "allow_auto_merge": False,
-        "delete_branch_on_merge": True,
-        "allow_update_branch": False,
-    }
-    line = repo_admin.merge_settings_dry_run_line("repo", current, Status.OK)
-    assert line == f"{'repo':<30} would enable: allow_auto_merge, allow_update_branch"
-
-
-def test_merge_settings_apply_line_unchanged():
-    settings = {
-        "allow_auto_merge": True,
-        "delete_branch_on_merge": True,
-        "allow_update_branch": True,
-    }
-    assert repo_admin.merge_settings_apply_line(
-        "repo", settings, settings, Status.UNCHANGED
-    ) == (f"{'repo':<30} unchanged: {settings}")
-
-
-def test_merge_settings_apply_line_changed():
-    before = {
-        "allow_auto_merge": False,
-        "delete_branch_on_merge": True,
-        "allow_update_branch": True,
-    }
-    after = {
-        "allow_auto_merge": True,
-        "delete_branch_on_merge": True,
-        "allow_update_branch": True,
-    }
-    line = repo_admin.merge_settings_apply_line("repo", before, after, Status.OK)
-    assert line == f"{'repo':<30} {before} -> {after}"
-
-
-def _merge_settings_dry_run_worker(monkeypatch, settings):
-    async def fake_merge_settings(owner, name):
-        return settings
-
-    monkeypatch.setattr(repo_admin, "_merge_settings", fake_merge_settings)
-    return repo_admin.make_merge_settings_worker(owner="hugoh", dry_run=True)
-
-
-async def test_merge_settings_worker_dry_run(monkeypatch):
-    worker = _merge_settings_dry_run_worker(
-        monkeypatch,
-        {
-            "allow_auto_merge": False,
-            "delete_branch_on_merge": True,
-            "allow_update_branch": True,
-        },
-    )
-    result = await worker(REPO)
-    assert "would enable: allow_auto_merge" in result.line
-
-
-def test_merge_settings_at_target_true_when_all_enabled():
-    assert repo_admin.merge_settings_at_target(
-        {
-            "allow_auto_merge": True,
-            "delete_branch_on_merge": True,
-            "allow_update_branch": True,
-        }
-    )
-
-
-def test_merge_settings_at_target_false_when_any_disabled():
-    assert not repo_admin.merge_settings_at_target(
-        {
-            "allow_auto_merge": True,
-            "delete_branch_on_merge": False,
-            "allow_update_branch": True,
-        }
-    )
-
-
-async def test_merge_settings_worker_dry_run_unchanged_when_at_target(monkeypatch):
-    worker = _merge_settings_dry_run_worker(
-        monkeypatch,
-        {
-            "allow_auto_merge": True,
-            "delete_branch_on_merge": True,
-            "allow_update_branch": True,
-        },
-    )
-    assert (await worker(REPO)).status == Status.UNCHANGED
-
-
-async def test_merge_settings_worker_dry_run_ok_when_would_reach_target(monkeypatch):
-    worker = _merge_settings_dry_run_worker(
-        monkeypatch,
-        {
-            "allow_auto_merge": False,
-            "delete_branch_on_merge": True,
-            "allow_update_branch": True,
-        },
-    )
-    assert (await worker(REPO)).status == Status.OK
-
-
-def test_merge_settings_dry_run_line_marks_gated_field_unavailable():
-    current = {
-        "allow_auto_merge": False,
-        "delete_branch_on_merge": True,
-        "allow_update_branch": True,
-    }
-    line = repo_admin.merge_settings_dry_run_line(
-        "repo", current, Status.LIMITED_UNCHANGED, is_private=True
-    )
-    assert "would enable" not in line
-    assert "(unavailable: allow_auto_merge)" in line
-
-
-def test_merge_settings_dry_run_line_would_enable_and_unavailable_together():
-    current = {
-        "allow_auto_merge": False,
-        "delete_branch_on_merge": False,
-        "allow_update_branch": True,
-    }
-    line = repo_admin.merge_settings_dry_run_line(
-        "repo", current, Status.LIMITED, is_private=True
-    )
-    assert "would enable: delete_branch_on_merge" in line
-    assert "(unavailable: allow_auto_merge)" in line
-
-
-async def test_merge_settings_worker_dry_run_limited_unchanged_on_private_repo_gate(
-    monkeypatch,
-):
-    worker = _merge_settings_dry_run_worker(
-        monkeypatch,
-        {
-            "allow_auto_merge": False,
-            "delete_branch_on_merge": True,
-            "allow_update_branch": True,
-        },
-    )
-    result = await worker(PRIVATE_REPO)
-    assert result.status == Status.LIMITED_UNCHANGED
-    assert "would enable" not in result.line
-    assert "unavailable: allow_auto_merge" in result.line
-
-
-async def test_merge_settings_worker_dry_run_limited_when_private_repo_has_fixable_field(
-    monkeypatch,
-):
-    worker = _merge_settings_dry_run_worker(
-        monkeypatch,
-        {
-            "allow_auto_merge": False,
-            "delete_branch_on_merge": False,
-            "allow_update_branch": True,
-        },
-    )
-    result = await worker(PRIVATE_REPO)
-    assert result.status == Status.LIMITED
-    assert "would enable: delete_branch_on_merge" in result.line
-    assert "unavailable: allow_auto_merge" in result.line
-
-
-def _merge_settings_apply_worker(monkeypatch, before, after):
-    calls = iter([before, after])
-
-    async def fake_merge_settings(owner, name):
-        return next(calls)
-
-    async def fake_api_json(*a, **k):
-        return {}
-
-    monkeypatch.setattr(repo_admin, "_merge_settings", fake_merge_settings)
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-    return repo_admin.make_merge_settings_worker(owner="hugoh", dry_run=False)
-
-
-AT_TARGET = {
+MERGE_ON = {
     "allow_auto_merge": True,
     "delete_branch_on_merge": True,
     "allow_update_branch": True,
 }
-NOT_AT_TARGET = {
-    "allow_auto_merge": False,
-    "delete_branch_on_merge": True,
-    "allow_update_branch": True,
-}
-PARTIALLY_FIXED_NOT_AT_TARGET = {
-    "allow_auto_merge": False,
-    "delete_branch_on_merge": True,
-    "allow_update_branch": False,
-}
-
-
-async def test_merge_settings_worker_apply_ok_when_reaches_target(monkeypatch):
-    worker = _merge_settings_apply_worker(monkeypatch, NOT_AT_TARGET, AT_TARGET)
-    assert (await worker(REPO)).status == Status.OK
-
-
-async def test_merge_settings_worker_apply_unchanged_when_already_at_target(
-    monkeypatch,
-):
-    worker = _merge_settings_apply_worker(monkeypatch, AT_TARGET, AT_TARGET)
-    assert (await worker(REPO)).status == Status.UNCHANGED
-
-
-async def test_merge_settings_worker_apply_limited_when_still_not_at_target(
-    monkeypatch,
-):
-    worker = _merge_settings_apply_worker(monkeypatch, NOT_AT_TARGET, NOT_AT_TARGET)
-    assert (await worker(REPO)).status == Status.LIMITED_UNCHANGED
-
-
-async def test_merge_settings_worker_apply_limited_when_partially_fixed(monkeypatch):
-    worker = _merge_settings_apply_worker(
-        monkeypatch, NOT_AT_TARGET, PARTIALLY_FIXED_NOT_AT_TARGET
-    )
-    assert (await worker(REPO)).status == Status.LIMITED
-
-
-# ---------------------------------------------------------------------------
-# squash-merge commit title
-# ---------------------------------------------------------------------------
-
 SQUASH_ON = {
     "squash_merge_commit_title": "PR_TITLE",
     "squash_merge_commit_message": "COMMIT_MESSAGES",
@@ -340,152 +110,102 @@ SQUASH_ON = {
     "allow_merge_commit": False,
     "allow_rebase_merge": False,
 }
-SQUASH_OFF = {
-    "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
-    "squash_merge_commit_message": "COMMIT_MESSAGES",
-    "allow_squash_merge": True,
-    "allow_merge_commit": True,
-    "allow_rebase_merge": True,
-}
 
 
-def test_has_semantic_pr_check_bare_context():
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_merge_settings_already_on_are_left_alone(monkeypatch, dry_run):
+    github = FakeGitHub(monkeypatch, {"": MERGE_ON})
+    result = await repo_admin.make_merge_settings_worker("hugoh", dry_run)(REPO)
+    assert result.status == Status.UNCHANGED
+    assert github.writes == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_merge_settings_send_only_what_differs(monkeypatch, dry_run):
+    github = FakeGitHub(monkeypatch, {"": {**MERGE_ON, "allow_auto_merge": False}})
+    result = await repo_admin.make_merge_settings_worker("hugoh", dry_run)(REPO)
+    assert result.status == Status.OK
+    verb = "would set" if dry_run else "set"
+    assert result.line == f"{'repo':<30} {verb}: allow_auto_merge=True"
+    expected = [] if dry_run else [("PATCH", "", {"allow_auto_merge": True})]
+    assert github.writes == expected
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    ("delete_branch", "status"),
+    [(True, Status.LIMITED_UNCHANGED), (False, Status.LIMITED)],
+)
+async def test_auto_merge_a_private_repo_cannot_have_is_unavailable(
+    monkeypatch, dry_run, delete_branch, status
+):
+    settings = {
+        **MERGE_ON,
+        "allow_auto_merge": False,
+        "delete_branch_on_merge": delete_branch,
+    }
+    FakeGitHub(monkeypatch, {"": settings}, ignored=["allow_auto_merge"])
+    worker = repo_admin.make_merge_settings_worker("hugoh", dry_run)
+    result = await worker(PRIVATE_REPO)
+    assert result.status == status
+    assert result.line.endswith("(unavailable: allow_auto_merge)")
+    assert ("set: delete_branch_on_merge=True" in result.line) is not delete_branch
+
+
+async def test_a_private_repo_whose_plan_has_auto_merge_gets_it(monkeypatch):
+    FakeGitHub(monkeypatch, {"": {**MERGE_ON, "allow_auto_merge": False}})
+    worker = repo_admin.make_merge_settings_worker("hugoh", False)
+    assert (await worker(PRIVATE_REPO)).status == Status.OK
+
+
+# ---------------------------------------------------------------------------
+# squash-merge commit title
+# ---------------------------------------------------------------------------
+
+
+def test_has_semantic_pr_check():
     assert repo_admin._has_semantic_pr_check(["hk / lint", "semantic-pr"])
-
-
-def test_has_semantic_pr_check_reusable_form():
     assert repo_admin._has_semantic_pr_check(["semantic-pr / semantic-pr"])
-
-
-def test_has_semantic_pr_check_absent():
     assert not repo_admin._has_semantic_pr_check(["hk / lint", "goci"])
     assert not repo_admin._has_semantic_pr_check(["not-semantic-pr / x"])
 
 
-def test_squash_title_at_target():
-    assert repo_admin.squash_title_at_target(SQUASH_ON)
-    assert not repo_admin.squash_title_at_target(SQUASH_OFF)
-    assert not repo_admin.squash_title_at_target(
-        {**SQUASH_ON, "allow_rebase_merge": True}
-    )
-    assert not repo_admin.squash_title_at_target({})
+def _squash_github(monkeypatch, settings, contexts=("semantic-pr / semantic-pr",)):
+    checks = {"required_status_checks": {"contexts": list(contexts)}}
+    state = {"": settings, "/branches/main/protection": checks}
+    return FakeGitHub(monkeypatch, state)
 
 
-def test_squash_title_line_not_applicable():
-    line = repo_admin.squash_title_line(
-        "repo", SQUASH_OFF, None, Status.UNCHANGED, applies=False
-    )
-    assert line == f"{'repo':<30} unchanged: semantic-pr not a required check"
-
-
-def test_squash_title_line_dry_run_would_set():
-    line = repo_admin.squash_title_line(
-        "repo", SQUASH_OFF, None, Status.OK, applies=True
-    )
-    assert "would set: squash_merge_commit_title=PR_TITLE" in line
-
-
-def test_squash_title_line_apply_changed():
-    line = repo_admin.squash_title_line(
-        "repo", SQUASH_OFF, SQUASH_ON, Status.OK, applies=True
-    )
-    assert line == f"{'repo':<30} {SQUASH_OFF} -> {SQUASH_ON}"
-
-
-def _squash_title_worker(monkeypatch, *, current, applies, after=None, dry_run=True):
-    states = iter([current, after if after is not None else current])
-
-    async def fake_squash_settings(owner, name):
-        return next(states)
-
-    async def fake_required(owner, name, default_branch):
-        return applies
-
-    async def fake_api_json(*a, **k):
-        return {}
-
-    monkeypatch.setattr(repo_admin, "_squash_settings", fake_squash_settings)
-    monkeypatch.setattr(repo_admin, "_semantic_pr_required", fake_required)
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-    return repo_admin.make_squash_title_worker(owner="hugoh", dry_run=dry_run)
-
-
-async def test_squash_title_worker_quiet_when_not_required(monkeypatch):
-    worker = _squash_title_worker(monkeypatch, current=SQUASH_OFF, applies=False)
-    result = await worker(REPO)
+async def test_squash_title_needs_semantic_pr_to_be_required(monkeypatch):
+    github = _squash_github(monkeypatch, {}, contexts=["hk / lint"])
+    result = await repo_admin.make_squash_title_worker("hugoh", False)(REPO)
     assert result.status == Status.UNCHANGED
-    assert "not a required check" in result.line
+    assert "semantic-pr not a required check" in result.line
+    assert github.writes == []
 
 
-async def test_squash_title_worker_quiet_when_already_at_target(monkeypatch):
-    worker = _squash_title_worker(monkeypatch, current=SQUASH_ON, applies=True)
-    assert (await worker(REPO)).status == Status.UNCHANGED
+async def test_squash_title_unprotected_repo_is_left_alone(monkeypatch):
+    github = FakeGitHub(monkeypatch, {"": {}})
+    result = await repo_admin.make_squash_title_worker("hugoh", False)(REPO)
+    assert result.status == Status.UNCHANGED
+    assert github.writes == []
 
 
-async def test_squash_title_worker_dry_run_would_change(monkeypatch):
-    worker = _squash_title_worker(monkeypatch, current=SQUASH_OFF, applies=True)
-    result = await worker(REPO)
+async def test_squash_title_at_target_is_unchanged(monkeypatch):
+    github = _squash_github(monkeypatch, SQUASH_ON)
+    result = await repo_admin.make_squash_title_worker("hugoh", False)(REPO)
+    assert result.status == Status.UNCHANGED
+    assert github.writes == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_squash_title_is_sent_with_the_message_it_needs(monkeypatch, dry_run):
+    before = {**SQUASH_ON, "squash_merge_commit_title": "COMMIT_OR_PR_TITLE"}
+    github = _squash_github(monkeypatch, before)
+    result = await repo_admin.make_squash_title_worker("hugoh", dry_run)(REPO)
     assert result.status == Status.OK
-    assert "would set" in result.line
-
-
-async def test_squash_title_worker_apply_reaches_target(monkeypatch):
-    worker = _squash_title_worker(
-        monkeypatch, current=SQUASH_OFF, applies=True, after=SQUASH_ON, dry_run=False
-    )
-    assert (await worker(REPO)).status == Status.OK
-
-
-async def test_squash_title_worker_apply_does_not_reach_target(monkeypatch):
-    worker = _squash_title_worker(
-        monkeypatch, current=SQUASH_OFF, applies=True, after=SQUASH_OFF, dry_run=False
-    )
-    assert (await worker(REPO)).status == Status.LIMITED_UNCHANGED
-
-
-class _Resp:
-    def __init__(self, status_code, body=None):
-        self.status_code = status_code
-        self.is_success = status_code < 400
-        self._body = body or {}
-
-    def json(self):
-        return self._body
-
-
-def _semantic_pr_required_env(monkeypatch, *, classic, repo_rulesets=()):
-    async def fake_api_raw(method, path, *a, **k):
-        return _Resp(*classic)
-
-    async def fake_matching_rulesets(owner, name, default_branch):
-        return list(repo_rulesets), []
-
-    monkeypatch.setattr(repo_admin, "api_raw", fake_api_raw)
-    monkeypatch.setattr(protection, "_matching_rulesets", fake_matching_rulesets)
-
-
-async def test_semantic_pr_required_from_classic_protection(monkeypatch):
-    _semantic_pr_required_env(
-        monkeypatch,
-        classic=(
-            200,
-            {"required_status_checks": {"contexts": ["hk / lint", "semantic-pr"]}},
-        ),
-    )
-    assert await repo_admin._semantic_pr_required("hugoh", "repo", "main") is True
-
-
-async def test_semantic_pr_required_false_when_absent(monkeypatch):
-    _semantic_pr_required_env(
-        monkeypatch,
-        classic=(200, {"required_status_checks": {"contexts": ["hk / lint"]}}),
-    )
-    assert await repo_admin._semantic_pr_required("hugoh", "repo", "main") is False
-
-
-async def test_semantic_pr_required_false_when_no_protection(monkeypatch):
-    _semantic_pr_required_env(monkeypatch, classic=(404,))
-    assert await repo_admin._semantic_pr_required("hugoh", "repo", "main") is False
+    assert "set: squash_merge_commit_title=PR_TITLE" in result.line
+    assert github.writes == ([] if dry_run else [("PATCH", "", SQUASH_ON)])
 
 
 # ---------------------------------------------------------------------------
@@ -493,312 +213,113 @@ async def test_semantic_pr_required_false_when_no_protection(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_security_summarize_all_available_and_enabled():
-    repo_json = {
-        "security_and_analysis": {
-            "secret_scanning": {"status": "enabled"},
-            "secret_scanning_push_protection": {"status": "enabled"},
-        }
+def _security_state(*, alerts=True, reporting=True, scanning="configured", **analysis):
+    enabled = {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled",
+        "dependabot_security_updates": "disabled",
+        **analysis,
     }
-    summary = repo_admin.security_summarize(
-        repo_json,
-        vuln_alerts_enabled=True,
-        pvr_json={"enabled": True},
-        codeql_json={"state": "configured"},
-    )
-    assert summary == {"would_enable": [], "unavailable": []}
-
-
-def test_security_summarize_reports_would_enable():
-    repo_json = {
-        "security_and_analysis": {
-            "secret_scanning": {"status": "disabled"},
-            "secret_scanning_push_protection": {"status": "enabled"},
-        }
+    state = {
+        "": {"security_and_analysis": {k: {"status": v} for k, v in enabled.items()}},
+        "/private-vulnerability-reporting": {"enabled": reporting},
+        "/code-scanning/default-setup": {"state": scanning},
     }
-    summary = repo_admin.security_summarize(
-        repo_json,
-        vuln_alerts_enabled=False,
-        pvr_json={"enabled": True},
-        codeql_json={"state": "not-configured"},
-    )
-    assert set(summary["would_enable"]) == {
-        "vuln_alerts",
-        "secret_scanning",
-        "code_scanning",
-    }
-    assert summary["unavailable"] == []
+    return state | ({"/vulnerability-alerts": {}} if alerts else {})
 
 
-def test_security_summarize_reports_dependabot_security_updates_on():
-    repo_json = {
-        "security_and_analysis": {
-            "secret_scanning": {"status": "enabled"},
-            "secret_scanning_push_protection": {"status": "enabled"},
-            "dependabot_security_updates": {"status": "enabled"},
-        }
-    }
-    summary = repo_admin.security_summarize(
-        repo_json,
-        vuln_alerts_enabled=True,
-        pvr_json={"enabled": True},
-        codeql_json={"state": "configured"},
-    )
-    assert summary["would_enable"] == ["dependabot_updates_off"]
-
-
-def test_security_summarize_reports_unavailable_for_private_repo():
-    # Private repos without GitHub Advanced Security: these keys are absent
-    # from security_and_analysis, and private-vulnerability-reporting and
-    # code-scanning default setup both 404.
-    repo_json = {"security_and_analysis": {}}
-    summary = repo_admin.security_summarize(
-        repo_json,
-        vuln_alerts_enabled=True,
-        pvr_json=None,
-        codeql_json=None,
-    )
-    assert set(summary["unavailable"]) == {
-        "secret_scanning",
-        "push_protection",
-        "private_vuln_reporting",
-        "code_scanning",
-    }
-    assert summary["would_enable"] == []
-
-
-def test_security_dry_run_line_up_to_date():
-    line = repo_admin.security_dry_run_line(
-        "repo", {"would_enable": [], "unavailable": []}, Status.UNCHANGED
-    )
-    assert line == f"{'repo':<30} unchanged: enabled"
-
-
-def test_security_dry_run_line_would_enable_and_unavailable():
-    line = repo_admin.security_dry_run_line(
-        "repo",
-        {"would_enable": ["vuln_alerts"], "unavailable": ["push_protection"]},
-        Status.LIMITED,
-    )
-    assert (
-        line == f"{'repo':<30} would enable: vuln_alerts (unavailable: push_protection)"
-    )
-
-
-FULLY_ENABLED_REPO_JSON = {
-    "security_and_analysis": {
-        "secret_scanning": {"status": "enabled"},
-        "secret_scanning_push_protection": {"status": "enabled"},
-    }
+# A private repo without GitHub Advanced Security.
+PRIVATE_STATE = {
+    "": {"security_and_analysis": {}},
+    "/vulnerability-alerts": {},
+    "/code-scanning/default-setup": 403,
 }
-UNAVAILABLE_REPO_JSON = {"security_and_analysis": {}}
-CONFIGURED_CODEQL_JSON = {"state": "configured"}
+PRIVATE_GAPS = (
+    "(unavailable: secret_scanning, push_protection, private_vuln_reporting, "
+    "code_scanning)"
+)
 
 
-def _security_worker(
-    monkeypatch,
-    *,
-    repo_json,
-    vuln_alerts_enabled,
-    pvr_json,
-    dry_run,
-    codeql_json=None,
-    api_responses=(),
-    calls=None,
-):
-    async def fake_fetch_security_state(owner, name):
-        return repo_json, vuln_alerts_enabled, pvr_json, codeql_json
-
-    responses_iter = iter(api_responses)
-
-    async def fake_api_json(*a, **k):
-        return {}
-
-    async def fake_api_raw(*a, **k):
-        if calls is not None:
-            calls.append((a, k))
-        return next(responses_iter)
-
-    monkeypatch.setattr(repo_admin, "_fetch_security_state", fake_fetch_security_state)
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-    monkeypatch.setattr(repo_admin, "api_raw", fake_api_raw)
-    return repo_admin.make_security_features_worker(owner="hugoh", dry_run=dry_run)
-
-
-async def test_security_worker_dry_run_unchanged_when_fully_enabled(monkeypatch):
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=FULLY_ENABLED_REPO_JSON,
-        vuln_alerts_enabled=True,
-        pvr_json={"enabled": True},
-        codeql_json=CONFIGURED_CODEQL_JSON,
-        dry_run=True,
-    )
-    assert (await worker(REPO)).status == Status.UNCHANGED
-
-
-async def test_security_worker_dry_run_ok_when_would_enable(monkeypatch):
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=FULLY_ENABLED_REPO_JSON,
-        vuln_alerts_enabled=False,
-        pvr_json={"enabled": True},
-        codeql_json=CONFIGURED_CODEQL_JSON,
-        dry_run=True,
-    )
-    assert (await worker(REPO)).status == Status.OK
-
-
-async def test_security_worker_dry_run_limited_unchanged_when_unavailable_and_nothing_pending(
-    monkeypatch,
-):
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=UNAVAILABLE_REPO_JSON,
-        vuln_alerts_enabled=True,
-        pvr_json=None,
-        dry_run=True,
-    )
-    assert (await worker(REPO)).status == Status.LIMITED_UNCHANGED
-
-
-async def test_security_worker_dry_run_limited_when_unavailable_and_would_enable(
-    monkeypatch,
-):
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=UNAVAILABLE_REPO_JSON,
-        vuln_alerts_enabled=False,
-        pvr_json=None,
-        dry_run=True,
-    )
-    assert (await worker(REPO)).status == Status.LIMITED
-
-
-async def test_security_worker_apply_unchanged_when_already_fully_enabled(monkeypatch):
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=FULLY_ENABLED_REPO_JSON,
-        vuln_alerts_enabled=True,
-        pvr_json={"enabled": True},
-        codeql_json=CONFIGURED_CODEQL_JSON,
-        dry_run=False,
-        api_responses=[
-            _FakeResponse(200),
-            _FakeResponse(204),
-            _FakeResponse(200),
-            _FakeResponse(200),
-        ],
-    )
-    result = await worker(REPO)
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_security_all_on_makes_no_writes(monkeypatch, dry_run):
+    github = FakeGitHub(monkeypatch, _security_state())
+    result = await repo_admin.make_security_features_worker("hugoh", dry_run)(REPO)
     assert result.status == Status.UNCHANGED
     assert result.line == f"{'repo':<30} unchanged: enabled"
+    assert github.writes == []
 
 
-async def test_security_worker_apply_ok_when_newly_enabled(monkeypatch):
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=FULLY_ENABLED_REPO_JSON,
-        vuln_alerts_enabled=False,
-        pvr_json={"enabled": True},
-        codeql_json=CONFIGURED_CODEQL_JSON,
-        dry_run=False,
-        api_responses=[
-            _FakeResponse(200),
-            _FakeResponse(204),
-            _FakeResponse(200),
-            _FakeResponse(200),
-        ],
+async def test_security_dry_run_lists_what_is_off(monkeypatch):
+    state = _security_state(alerts=False, secret_scanning="disabled")
+    github = FakeGitHub(monkeypatch, state)
+    result = await repo_admin.make_security_features_worker("hugoh", True)(REPO)
+    assert result.status == Status.OK
+    assert result.line.endswith("would enable: vuln_alerts, secret_scanning")
+    assert github.writes == []
+
+
+async def test_security_turns_on_only_what_is_off(monkeypatch):
+    state = _security_state(
+        alerts=False,
+        reporting=False,
+        scanning="not-configured",
+        secret_scanning="disabled",
+        secret_scanning_push_protection="disabled",
+        dependabot_security_updates="enabled",
     )
-    assert (await worker(REPO)).status == Status.OK
+    github = FakeGitHub(monkeypatch, state)
+    result = await repo_admin.make_security_features_worker("hugoh", False)(REPO)
+    assert result.status == Status.OK
+    assert result.tag is None
+
+    def analysis(key):
+        return {"security_and_analysis": {key: {"status": "enabled"}}}
+
+    assert github.writes == [
+        ("PUT", "/vulnerability-alerts", None),
+        ("DELETE", "/automated-security-fixes", None),
+        ("PATCH", "", analysis("secret_scanning")),
+        ("PATCH", "", analysis("secret_scanning_push_protection")),
+        ("PUT", "/private-vulnerability-reporting", None),
+        ("PATCH", "/code-scanning/default-setup", {"state": "configured"}),
+    ]
 
 
-async def test_security_worker_apply_limited_unchanged_when_unavailable_and_nothing_pending(
-    monkeypatch,
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    ("alerts", "status"),
+    [(True, Status.LIMITED_UNCHANGED), (False, Status.LIMITED)],
+)
+async def test_security_reports_what_a_private_repo_cannot_have(
+    monkeypatch, dry_run, alerts, status
 ):
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=UNAVAILABLE_REPO_JSON,
-        vuln_alerts_enabled=True,
-        pvr_json=None,
-        codeql_json=None,
-        dry_run=False,
-        api_responses=[
-            _FakeResponse(422),
-            _FakeResponse(204),
-            _FakeResponse(404),
-            _FakeResponse(404),
-        ],
-    )
-    assert (await worker(REPO)).status == Status.LIMITED_UNCHANGED
+    state = dict(PRIVATE_STATE)
+    if not alerts:
+        del state["/vulnerability-alerts"]
+    github = FakeGitHub(monkeypatch, state)
+    worker = repo_admin.make_security_features_worker("hugoh", dry_run)
+    result = await worker(PRIVATE_REPO)
+    assert result.status == status
+    assert result.tag == repo_admin.Tag.UNAVAILABLE
+    assert result.line.endswith(PRIVATE_GAPS)
+    expected = [] if alerts or dry_run else [("PUT", "/vulnerability-alerts", None)]
+    assert github.writes == expected
 
 
-async def test_security_worker_apply_limited_when_unavailable_and_was_pending(
-    monkeypatch,
-):
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=UNAVAILABLE_REPO_JSON,
-        vuln_alerts_enabled=False,
-        pvr_json=None,
-        codeql_json=None,
-        dry_run=False,
-        api_responses=[
-            _FakeResponse(422),
-            _FakeResponse(204),
-            _FakeResponse(404),
-            _FakeResponse(404),
-        ],
-    )
-    assert (await worker(REPO)).status == Status.LIMITED
-
-
-async def test_security_worker_apply_reports_code_scanning_unavailable_for_no_supported_language(
-    monkeypatch,
-):
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=FULLY_ENABLED_REPO_JSON,
-        vuln_alerts_enabled=True,
-        pvr_json={"enabled": True},
-        codeql_json=None,
-        dry_run=False,
-        api_responses=[
-            _FakeResponse(200),
-            _FakeResponse(204),
-            _FakeResponse(200),
-            _FakeResponse(422),
-        ],
-    )
-    result = await worker(REPO)
+async def test_security_code_scanning_without_a_supported_language(monkeypatch):
+    path = "/code-scanning/default-setup"
+    state = _security_state(scanning="not-configured")
+    FakeGitHub(monkeypatch, state, refused={path: 422})
+    result = await repo_admin.make_security_features_worker("hugoh", False)(REPO)
     assert result.status == Status.LIMITED_UNCHANGED
-    assert "code scanning" in result.line
+    assert result.line.endswith("(unavailable: code_scanning)")
 
 
-async def test_security_worker_apply_disables_dependabot_via_dedicated_endpoint(
-    monkeypatch,
-):
-    calls = []
-    worker = _security_worker(
-        monkeypatch,
-        repo_json=UNAVAILABLE_REPO_JSON,
-        vuln_alerts_enabled=True,
-        pvr_json=None,
-        codeql_json=None,
-        dry_run=False,
-        api_responses=[
-            _FakeResponse(422),
-            _FakeResponse(204),
-            _FakeResponse(404),
-            _FakeResponse(404),
-        ],
-        calls=calls,
-    )
-    result = await worker(REPO)
-    assert result.status == Status.LIMITED_UNCHANGED
-    patch_body = calls[0][1]["json"]["security_and_analysis"]
-    assert "dependabot_security_updates" not in patch_body
-    assert calls[1][0] == ("DELETE", "/repos/hugoh/repo/automated-security-fixes")
+async def test_security_a_failed_write_fails_the_repo(monkeypatch):
+    state = _security_state(alerts=False)
+    FakeGitHub(monkeypatch, state, refused={"/vulnerability-alerts": 500})
+    with pytest.raises(GhError):
+        await repo_admin.make_security_features_worker("hugoh", False)(REPO)
 
 
 def _stub_cmd_protection_sync(monkeypatch, *, results=()):
@@ -916,14 +437,12 @@ async def test_cmd_protection_sync_unprotects_excluded_repos_and_reports_them(
         repo_admin, "default_branch_protection_exclude", lambda: {"homebrew-tap"}
     )
 
-    async def fake_api_raw(method, *a, **k):
-        return _FakeResponse(200)
-
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    github = FakeGitHub(monkeypatch, {"/branches/main/protection": {}})
     args = argparse.Namespace(repos=[], skip=None, dry_run=False, verbose=False)
     await repo_admin.cmd_protection_sync(args)
     out = capsys.readouterr().out
     assert "Removed protection (excluded): repo" in out
+    assert github.writes == [("DELETE", "/branches/main/protection", None)]
 
 
 @pytest.mark.parametrize(("is_private", "passes"), [(False, 2), (True, 1)])
@@ -1162,306 +681,91 @@ PAGES_REPO = Repo(
 )
 
 
-def test_pages_domain_up_to_date_true_when_cname_and_https_match():
-    assert repo_admin.pages_domain_up_to_date(
-        {"cname": DOMAIN, "https_enforced": True}, DOMAIN
+PAGES_LIVE = {"cname": DOMAIN, "https_enforced": True}
+
+
+def _pages_worker(monkeypatch, pages, *, dry_run=False, enable=False):
+    github = FakeGitHub(monkeypatch, {} if pages is None else {"/pages": pages})
+    worker = repo_admin.make_pages_domain_worker(
+        "hugoh", dry_run, {"repo": DOMAIN}, enable=enable
     )
+    return worker, github
 
 
-def test_pages_domain_up_to_date_false_when_cname_differs():
-    assert not repo_admin.pages_domain_up_to_date(
-        {"cname": "other.larve.net", "https_enforced": True}, DOMAIN
-    )
+async def test_pages_at_target_is_unchanged(monkeypatch):
+    worker, github = _pages_worker(monkeypatch, PAGES_LIVE)
+    result = await worker(PAGES_REPO)
+    assert result.status == Status.UNCHANGED
+    assert result.line.endswith(f"unchanged: cname={DOMAIN}, https enforced")
+    assert github.writes == []
 
 
-def test_pages_domain_up_to_date_false_when_https_not_enforced():
-    assert not repo_admin.pages_domain_up_to_date(
-        {"cname": DOMAIN, "https_enforced": False}, DOMAIN
-    )
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_pages_sets_the_domain_and_waits_for_its_certificate(
+    monkeypatch, dry_run
+):
+    # Enforced for the old domain, so it says nothing about the new one.
+    live = {"cname": "old.example", "https_enforced": True}
+    worker, github = _pages_worker(monkeypatch, live, dry_run=dry_run)
+    result = await worker(PAGES_REPO)
+    assert result.status == Status.LIMITED
+    assert f"set cname -> {DOMAIN}; https cert pending" in result.line
+    assert github.writes == ([] if dry_run else [("PUT", "/pages", {"cname": DOMAIN})])
 
 
-def test_pages_domain_https_ready_true_when_cert_approved():
-    assert repo_admin.pages_domain_https_ready(
-        {"https_certificate": {"state": "approved"}}
-    )
-
-
-def test_pages_domain_https_ready_false_when_cert_pending():
-    assert not repo_admin.pages_domain_https_ready(
-        {"https_certificate": {"state": "pending"}}
-    )
-
-
-def test_pages_domain_https_ready_false_when_no_certificate():
-    assert not repo_admin.pages_domain_https_ready({})
-
-
-def test_pages_domain_dry_run_line_unchanged():
-    current = {"cname": DOMAIN, "https_enforced": True}
-    line = repo_admin.pages_domain_dry_run_line(
-        "repo", current, DOMAIN, Status.UNCHANGED
-    )
-    assert line == f"{'repo':<30} unchanged: cname={DOMAIN}, https enforced"
-
-
-def test_pages_domain_dry_run_line_would_set_cname():
-    current = {"cname": None, "https_enforced": False}
-    line = repo_admin.pages_domain_dry_run_line("repo", current, DOMAIN, Status.OK)
-    assert line == f"{'repo':<30} would set cname -> {DOMAIN}"
-
-
-def test_pages_domain_dry_run_line_would_enable_https():
-    current = {
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_pages_enforces_https_once_the_certificate_is_there(monkeypatch, dry_run):
+    live = {
         "cname": DOMAIN,
         "https_enforced": False,
         "https_certificate": {"state": "approved"},
     }
-    line = repo_admin.pages_domain_dry_run_line("repo", current, DOMAIN, Status.OK)
-    assert line == f"{'repo':<30} cname={DOMAIN}; would enable https_enforced"
-
-
-def test_pages_domain_dry_run_line_cert_pending():
-    current = {
-        "cname": DOMAIN,
-        "https_enforced": False,
-        "https_certificate": {"state": "pending"},
-    }
-    line = repo_admin.pages_domain_dry_run_line(
-        "repo", current, DOMAIN, Status.LIMITED_UNCHANGED
-    )
-    assert line == f"{'repo':<30} unchanged: cname={DOMAIN}; https cert pending"
-
-
-def test_pages_domain_apply_line_unchanged_https_enforced():
-    settings = {"cname": DOMAIN, "https_enforced": True}
-    line = repo_admin.pages_domain_apply_line(
-        "repo", settings, settings, DOMAIN, Status.UNCHANGED
-    )
-    assert line == f"{'repo':<30} unchanged: cname={DOMAIN}, https enforced"
-
-
-def test_pages_domain_apply_line_unchanged_cert_pending():
-    settings = {"cname": DOMAIN, "https_enforced": False}
-    line = repo_admin.pages_domain_apply_line(
-        "repo", settings, settings, DOMAIN, Status.LIMITED_UNCHANGED
-    )
-    assert line == f"{'repo':<30} unchanged: cname={DOMAIN}; https cert pending"
-
-
-def test_pages_domain_apply_line_cname_changed():
-    before = {"cname": None, "https_enforced": False}
-    after = {"cname": DOMAIN, "https_enforced": False}
-    line = repo_admin.pages_domain_apply_line("repo", before, after, DOMAIN, Status.OK)
-    assert line == f"{'repo':<30} cname -> {DOMAIN}"
-
-
-def test_pages_domain_apply_line_https_enabled():
-    before = {"cname": DOMAIN, "https_enforced": False}
-    after = {"cname": DOMAIN, "https_enforced": True}
-    line = repo_admin.pages_domain_apply_line("repo", before, after, DOMAIN, Status.OK)
-    assert line == f"{'repo':<30} https_enforced -> true"
-
-
-def _pages_domain_dry_run_worker(monkeypatch, pages_config):
-    async def fake_pages_config(owner, name):
-        return pages_config
-
-    monkeypatch.setattr(repo_admin, "_pages_config", fake_pages_config)
-    return repo_admin.make_pages_domain_worker(
-        owner="hugoh", dry_run=True, domains={"repo": DOMAIN}
-    )
-
-
-async def test_pages_domain_worker_dry_run_unchanged(monkeypatch):
-    worker = _pages_domain_dry_run_worker(
-        monkeypatch, {"cname": DOMAIN, "https_enforced": True}
-    )
+    worker, github = _pages_worker(monkeypatch, live, dry_run=dry_run)
     result = await worker(PAGES_REPO)
-    assert result.status == Status.UNCHANGED
+    assert result.status == Status.OK
+    assert "set https_enforced -> true" in result.line
+    expected = [] if dry_run else [("PUT", "/pages", {"https_enforced": True})]
+    assert github.writes == expected
 
 
-async def test_pages_domain_worker_dry_run_would_set_cname(monkeypatch):
-    worker = _pages_domain_dry_run_worker(
-        monkeypatch, {"cname": None, "https_enforced": False}
-    )
-    result = await worker(REPO)
-    assert result.status == Status.LIMITED
-    assert "would set cname" in result.line
-
-
-async def test_pages_domain_worker_dry_run_limited_unchanged_when_cert_pending(
-    monkeypatch,
-):
-    worker = _pages_domain_dry_run_worker(
-        monkeypatch,
-        {
-            "cname": DOMAIN,
-            "https_enforced": False,
-            "https_certificate": {"state": "pending"},
-        },
-    )
+@pytest.mark.parametrize("certificate", [{}, {"https_certificate": {"state": "new"}}])
+async def test_pages_without_a_certificate_yet_is_limited(monkeypatch, certificate):
+    live = {"cname": DOMAIN, "https_enforced": False, **certificate}
+    worker, github = _pages_worker(monkeypatch, live)
     result = await worker(PAGES_REPO)
     assert result.status == Status.LIMITED_UNCHANGED
+    assert "https cert pending" in result.line
+    assert github.writes == []
 
 
-async def test_pages_domain_worker_dry_run_flags_homepage_mismatch(monkeypatch):
-    worker = _pages_domain_dry_run_worker(
-        monkeypatch, {"cname": DOMAIN, "https_enforced": True}
-    )
-    result = await worker(REPO)
-    assert result.status == Status.LIMITED
-    assert f"would set homepage -> https://{DOMAIN}" in result.line
-
-
-async def test_pages_domain_worker_apply_sets_homepage(monkeypatch):
-    worker, calls = _pages_domain_apply_worker(
-        monkeypatch,
-        [
-            {"cname": DOMAIN, "https_enforced": True},
-            {"cname": DOMAIN, "https_enforced": True},
-        ],
-    )
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_pages_points_the_homepage_at_the_domain(monkeypatch, dry_run):
+    worker, github = _pages_worker(monkeypatch, PAGES_LIVE, dry_run=dry_run)
     result = await worker(REPO)
     assert result.status == Status.OK
-    assert calls == [("PATCH", "/repos/hugoh/repo", {"homepage": f"https://{DOMAIN}"})]
-    assert f"homepage -> https://{DOMAIN}" in result.line
+    assert f"set homepage -> https://{DOMAIN}" in result.line
+    expected = [] if dry_run else [("PATCH", "", {"homepage": f"https://{DOMAIN}"})]
+    assert github.writes == expected
 
 
-def _pages_domain_apply_worker(monkeypatch, responses):
-    calls = []
-    response_iter = iter(responses)
-
-    async def fake_pages_config(owner, name):
-        return next(response_iter)
-
-    async def fake_api_json(method, path, **kwargs):
-        calls.append((method, path, kwargs.get("json")))
-        return {}
-
-    monkeypatch.setattr(repo_admin, "_pages_config", fake_pages_config)
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-    worker = repo_admin.make_pages_domain_worker(
-        owner="hugoh", dry_run=False, domains={"repo": DOMAIN}
-    )
-    return worker, calls
-
-
-async def test_pages_domain_worker_apply_sets_cname(monkeypatch):
-    worker, calls = _pages_domain_apply_worker(
-        monkeypatch,
-        [
-            {"cname": None, "https_enforced": False},
-            {"cname": DOMAIN, "https_enforced": False},
-        ],
-    )
-    result = await worker(PAGES_REPO)
-    assert result.status == Status.LIMITED
-    assert calls == [("PUT", "/repos/hugoh/repo/pages", {"cname": DOMAIN})]
-
-
-async def test_pages_domain_worker_apply_enables_https_when_cert_ready(monkeypatch):
-    worker, calls = _pages_domain_apply_worker(
-        monkeypatch,
-        [
-            {
-                "cname": DOMAIN,
-                "https_enforced": False,
-                "https_certificate": {"state": "approved"},
-            },
-            {"cname": DOMAIN, "https_enforced": True},
-        ],
-    )
-    result = await worker(PAGES_REPO)
-    assert result.status == Status.OK
-    assert calls == [("PUT", "/repos/hugoh/repo/pages", {"https_enforced": True})]
-
-
-async def test_pages_domain_worker_apply_unchanged_when_already_at_target(monkeypatch):
-    async def fake_pages_config(owner, name):
-        return {"cname": DOMAIN, "https_enforced": True}
-
-    async def fake_api_json(*a, **k):
-        raise AssertionError("should not call the API when already at target")
-
-    monkeypatch.setattr(repo_admin, "_pages_config", fake_pages_config)
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-    worker = repo_admin.make_pages_domain_worker(
-        owner="hugoh", dry_run=False, domains={"repo": DOMAIN}
-    )
-    result = await worker(PAGES_REPO)
-    assert result.status == Status.UNCHANGED
-
-
-async def test_pages_config_explains_404_as_pages_not_enabled(monkeypatch):
-    async def fake_api_raw(method, path, **kwargs):
-        return httpx.Response(404, json={"message": "Not Found"})
-
-    monkeypatch.setattr(repo_admin, "api_raw", fake_api_raw)
+async def test_pages_not_enabled_is_an_error_without_enable(monkeypatch):
+    worker, github = _pages_worker(monkeypatch, None)
     with pytest.raises(GhError, match="Pages is not enabled on hugoh/repo"):
-        await repo_admin._pages_config("hugoh", "repo")
-
-
-def _not_enabled_pages_config(monkeypatch):
-    async def fake_pages_config(owner, name):
-        raise GhError("not enabled", status_code=404)
-
-    monkeypatch.setattr(repo_admin, "_pages_config", fake_pages_config)
-
-
-async def test_pages_domain_worker_without_enable_fails_when_pages_missing(
-    monkeypatch,
-):
-    _not_enabled_pages_config(monkeypatch)
-    worker = repo_admin.make_pages_domain_worker(
-        owner="hugoh", dry_run=True, domains={"repo": DOMAIN}
-    )
-    with pytest.raises(GhError):
         await worker(PAGES_REPO)
+    assert github.writes == []
 
 
-async def test_pages_domain_worker_enable_dry_run_reports_would_enable(monkeypatch):
-    _not_enabled_pages_config(monkeypatch)
-    worker = repo_admin.make_pages_domain_worker(
-        owner="hugoh", dry_run=True, domains={"repo": DOMAIN}, enable=True
-    )
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_pages_enable_creates_the_site_then_sets_its_domain(monkeypatch, dry_run):
+    worker, github = _pages_worker(monkeypatch, None, dry_run=dry_run, enable=True)
     result = await worker(PAGES_REPO)
     assert result.status == Status.LIMITED
-    assert f"would enable Pages (workflow), set cname -> {DOMAIN}" in result.line
-
-
-async def test_pages_domain_worker_enable_creates_site_then_sets_cname(monkeypatch):
-    configs = iter(
-        [
-            GhError("not enabled", status_code=404),
-            {"cname": None, "https_enforced": False},
-            {"cname": DOMAIN, "https_enforced": False},
-        ]
-    )
-    calls = []
-
-    async def fake_pages_config(owner, name):
-        value = next(configs)
-        if isinstance(value, Exception):
-            raise value
-        return value
-
-    async def fake_api_json(method, path, json=None):
-        calls.append((method, path, json))
-        return {}
-
-    monkeypatch.setattr(repo_admin, "_pages_config", fake_pages_config)
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-    worker = repo_admin.make_pages_domain_worker(
-        owner="hugoh", dry_run=False, domains={"repo": DOMAIN}, enable=True
-    )
-    result = await worker(PAGES_REPO)
-    pages_path = "/repos/hugoh/repo/pages"
-    assert calls[:2] == [
-        ("POST", pages_path, {"build_type": "workflow"}),
-        ("PUT", pages_path, {"cname": DOMAIN}),
+    assert f"set Pages -> built by a workflow, cname -> {DOMAIN}" in result.line
+    writes = [
+        ("POST", "/pages", {"build_type": "workflow"}),
+        ("PUT", "/pages", {"cname": DOMAIN}),
     ]
-    assert result.status == Status.LIMITED
-    assert "enabled Pages (workflow), cname ->" in result.line
+    assert github.writes == ([] if dry_run else writes)
 
 
 def test_pages_sync_enable_flag_is_parsed():
@@ -1469,66 +773,33 @@ def test_pages_sync_enable_flag_is_parsed():
     assert args.enable is True
 
 
-async def test_pages_disable_worker_dry_run_and_apply(monkeypatch):
-    calls = []
-
-    async def fake_fetch(owner, name):
-        return {"cname": DOMAIN}
-
-    async def fake_api_json(method, path, json=None):
-        calls.append((method, path))
-        return {}
-
-    monkeypatch.setattr(repo_admin, "_fetch_pages_config", fake_fetch)
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-
-    dry = repo_admin.make_pages_disable_worker("hugoh", dry_run=True)
-    result = await dry(PAGES_REPO)
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_pages_disable_deletes_the_site(monkeypatch, dry_run):
+    github = FakeGitHub(monkeypatch, {"/pages": {"cname": DOMAIN}})
+    result = await repo_admin.make_pages_disable_worker("hugoh", dry_run)(PAGES_REPO)
     assert result.status == Status.OK
-    assert "would disable Pages" in result.line
-    assert calls == []
+    assert f"Pages (cname={DOMAIN})" in result.line
+    assert github.writes == ([] if dry_run else [("DELETE", "/pages", None)])
 
-    real = repo_admin.make_pages_disable_worker("hugoh", dry_run=False)
-    result = await real(PAGES_REPO)
+
+async def test_pages_disable_unchanged_when_already_disabled(monkeypatch):
+    github = FakeGitHub(monkeypatch)
+    result = await repo_admin.make_pages_disable_worker("hugoh", False)(PAGES_REPO)
+    assert result.status == Status.UNCHANGED
+    assert github.writes == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_pages_unset_url_clears_the_homepage(monkeypatch, dry_run):
+    github = FakeGitHub(monkeypatch)
+    worker = repo_admin.make_pages_unset_url_worker("hugoh", dry_run)
+    result = await worker(PAGES_REPO)
     assert result.status == Status.OK
-    assert calls == [("DELETE", "/repos/hugoh/repo/pages")]
-
-
-async def test_pages_disable_worker_unchanged_when_already_disabled(monkeypatch):
-    async def fake_fetch(owner, name):
-        return None
-
-    async def fake_api_json(*a, **k):
-        raise AssertionError("should not call the API")
-
-    monkeypatch.setattr(repo_admin, "_fetch_pages_config", fake_fetch)
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-    worker = repo_admin.make_pages_disable_worker("hugoh", dry_run=False)
-    assert (await worker(PAGES_REPO)).status == Status.UNCHANGED
-
-
-async def test_pages_unset_url_worker(monkeypatch):
-    calls = []
-
-    async def fake_api_json(method, path, json=None):
-        calls.append((method, path, json))
-        return {}
-
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-
-    dry = repo_admin.make_pages_unset_url_worker("hugoh", dry_run=True)
-    result = await dry(PAGES_REPO)
-    assert result.status == Status.OK
-    assert f"would clear homepage {PAGES_REPO.homepage}" in result.line
-    assert calls == []
-
-    real = repo_admin.make_pages_unset_url_worker("hugoh", dry_run=False)
-    assert (await real(PAGES_REPO)).status == Status.OK
-    assert calls == [("PATCH", "/repos/hugoh/repo", {"homepage": ""})]
-
-    no_url = Repo(name="repo", default_branch="main", is_private=False, is_fork=False)
-    assert (await real(no_url)).status == Status.UNCHANGED
-    assert len(calls) == 1
+    assert f"homepage {PAGES_REPO.homepage}" in result.line
+    assert github.writes == ([] if dry_run else [("PATCH", "", {"homepage": ""})])
+    github.writes.clear()
+    assert (await worker(REPO)).status == Status.UNCHANGED
+    assert github.writes == []
 
 
 @pytest.mark.parametrize("cmd", ["cmd_pages_disable", "cmd_pages_unset_url"])
@@ -2230,16 +1501,66 @@ def test_add_repo_to_config_map_appends_repo_and_reports_it(tmp_path):
     import yaml
 
     written = yaml.safe_load(path.read_text())
-    assert written["EXISTING"]["repos"] == ["gh-digest", "other"]
+    assert written["EXISTING"]["repos"] == ["other", "gh-digest"]
     assert written["NEW"]["repos"] == ["gh-digest"]
 
 
 def test_add_repo_to_config_map_no_write_when_repo_already_listed(tmp_path):
     path = tmp_path / "variables.yaml"
-    path.write_text("N:\n  repos: [gh-digest]\n")
+    path.write_text("N:\n  repos:   [gh-digest]\n")
     before = path.read_text()
     assert repo_admin._add_repo_to_config_map(path, {"N"}, "gh-digest") == []
     assert path.read_text() == before
+
+
+@pytest.mark.parametrize("pad", ["", "  "])
+def test_add_repo_to_config_map_keeps_comments_and_layout(tmp_path, pad):
+    path = tmp_path / "variables.yaml"
+    path.write_text(
+        f"""# Hand-written header.
+
+ZED: # not sorted
+  repos:
+  {pad}- "b" # why b
+  {pad}- a
+
+# About HOST.
+HOST:
+  repos: [x] # inline
+"""
+    )
+    repo_admin._add_repo_to_config_map(path, {"ZED", "HOST", "NEW"}, "c")
+    assert path.read_text() == (
+        f"""# Hand-written header.
+
+ZED: # not sorted
+  repos:
+  {pad}- "b" # why b
+  {pad}- a
+  {pad}- c
+
+# About HOST.
+HOST:
+  repos: [x, c] # inline
+NEW:
+  repos:
+  {pad}- c
+"""
+    )
+
+
+def test_add_repo_to_config_map_keeps_a_file_of_only_comments(tmp_path):
+    path = tmp_path / "variables.yaml"
+    path.write_text("# Nothing yet.\n")
+    repo_admin._add_repo_to_config_map(path, {"N"}, "r")
+    assert path.read_text() == "# Nothing yet.\nN:\n  repos:\n    - r\n"
+
+
+def test_add_repo_to_config_map_creates_the_file(tmp_path):
+    path = tmp_path / "variables.yaml"
+    repo_admin._add_repo_to_config_map(path, {"N"}, "r")
+    header = repo_admin.CONFIG_MAP_HEADER
+    assert path.read_text() == header + "N:\n  repos:\n    - r\n"
 
 
 def test_prompt_missing_values_skips_present_and_writes_new(monkeypatch, tmp_path):
@@ -2269,6 +1590,22 @@ def test_bootstrap_secret_bindings_new_name_prompts_and_writes(monkeypatch):
     added = repo_admin._bootstrap_secret_bindings({"NEW"}, "gh-digest", lambda p: "tok")
     assert added == ["NEW"]
     assert written == {"NEW": [{"repos": ["gh-digest"], "value": "tok"}]}
+
+
+def test_bootstrap_secret_bindings_skips_a_blank_value(monkeypatch):
+    monkeypatch.setattr(repo_admin.lib, "SECRETS_ENC_FILE", _PresentPath())
+    monkeypatch.setattr(repo_admin.lib, "load_secrets", dict)
+    written = {}
+    monkeypatch.setattr(
+        repo_admin.lib, "write_enc_file", lambda path, values: written.update(values)
+    )
+
+    def prompt(text):
+        return "tok" if "GIVEN" in text else ""
+
+    names = {"BLANK", "GIVEN"}
+    assert repo_admin._bootstrap_secret_bindings(names, "r", prompt) == ["GIVEN"]
+    assert written == {"GIVEN": [{"repos": ["r"], "value": "tok"}]}
 
 
 def test_bootstrap_secret_bindings_existing_name_joins_first_binding(monkeypatch):
@@ -2375,57 +1712,29 @@ def test_activity_subcommand_accepts_custom_knobs():
 # features sync
 # ---------------------------------------------------------------------------
 
-FEATURES_ALL_OFF = {
-    "has_issues": False,
-    "has_wiki": False,
-    "has_projects": False,
-    "has_discussions": False,
-}
 
-
-def _features_worker(monkeypatch, current, desired, *, dry_run):
-    calls = []
-
-    async def fake_api_json(method, path, **kwargs):
-        calls.append((method, kwargs.get("json")))
-        return current
-
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_features_send_only_what_differs(monkeypatch, dry_run):
+    desired = {"issues": True, "wiki": False, "projects": False}
     monkeypatch.setattr(repo_admin.lib, "repo_features", lambda name: desired)
-    return repo_admin.make_features_worker("hugoh", dry_run), calls
-
-
-async def test_features_worker_dry_run_reports_without_patching(monkeypatch):
-    worker, calls = _features_worker(
-        monkeypatch,
-        {**FEATURES_ALL_OFF, "has_wiki": True},
-        {"issues": True, "wiki": False},
-        dry_run=True,
-    )
-    result = await worker(REPO)
-    assert "would set: issues=True, wiki=False" in result.line
+    live = {"has_issues": False, "has_wiki": True, "has_projects": False}
+    github = FakeGitHub(monkeypatch, {"": live})
+    result = await repo_admin.make_features_worker("hugoh", dry_run)(REPO)
     assert result.status == Status.OK
-    assert [m for m, _ in calls] == ["GET"]
+    assert "set: has_issues=True, has_wiki=False" in result.line
+    todo = {"has_issues": True, "has_wiki": False}
+    assert github.writes == ([] if dry_run else [("PATCH", "", todo)])
 
 
-async def test_features_worker_apply_patches_only_differing_fields(monkeypatch):
-    worker, calls = _features_worker(
-        monkeypatch,
-        {**FEATURES_ALL_OFF, "has_wiki": True},
-        {"issues": True, "wiki": False},
-        dry_run=False,
-    )
-    await worker(REPO)
-    assert ("PATCH", {"has_issues": True, "has_wiki": False}) in calls
-
-
-async def test_features_worker_unchanged_when_at_target(monkeypatch):
-    worker, calls = _features_worker(
-        monkeypatch, {**FEATURES_ALL_OFF}, {"wiki": False}, dry_run=False
-    )
-    result = await worker(REPO)
+@pytest.mark.parametrize("desired", [{"wiki": False}, {}])
+async def test_features_at_target_or_not_configured_are_left_alone(
+    monkeypatch, desired
+):
+    monkeypatch.setattr(repo_admin.lib, "repo_features", lambda name: desired)
+    github = FakeGitHub(monkeypatch, {"": {"has_wiki": False}})
+    result = await repo_admin.make_features_worker("hugoh", False)(REPO)
     assert result.status == Status.UNCHANGED
-    assert [m for m, _ in calls] == ["GET"]
+    assert github.writes == []
 
 
 def test_features_sync_subcommand_is_registered_in_parser():
@@ -2513,44 +1822,13 @@ async def test_cmd_protection_sync_prints_the_audit_lines(monkeypatch, capsys):
     assert "Red default branch: repo (ci)" in out
 
 
-def _listed_repo(**features):
-    return Repo(
-        name="listed",
-        default_branch="main",
-        is_private=False,
-        is_fork=False,
-        features=features,
-    )
-
-
-async def test_features_worker_dry_run_uses_listing_without_api_calls(monkeypatch):
-    worker, calls = _features_worker(
-        monkeypatch, {}, {"issues": True, "wiki": False}, dry_run=True
-    )
-    listed = _listed_repo(issues=False, wiki=False, projects=False, discussions=False)
-    result = await worker(listed)
-    assert "would set: issues=True" in result.line
-    assert calls == []
-
-
-async def test_features_worker_unchanged_from_listing_makes_no_api_calls(monkeypatch):
-    worker, calls = _features_worker(monkeypatch, {}, {"wiki": False}, dry_run=False)
-    listed = _listed_repo(issues=True, wiki=False, projects=False, discussions=False)
-    result = await worker(listed)
-    assert result.status == Status.UNCHANGED
-    assert calls == []
-
-
-async def test_features_worker_apply_from_listing_patches_then_verifies(monkeypatch):
-    worker, calls = _features_worker(
-        monkeypatch,
-        {**FEATURES_ALL_OFF, "has_issues": True},
-        {"issues": True},
-        dry_run=False,
-    )
-    listed = _listed_repo(issues=False, wiki=False, projects=False, discussions=False)
-    await worker(listed)
-    assert [m for m, _ in calls] == ["PATCH", "GET"]
+async def test_features_in_the_listing_are_not_fetched_again(monkeypatch):
+    monkeypatch.setattr(repo_admin.lib, "repo_features", lambda name: {"wiki": True})
+    github = FakeGitHub(monkeypatch)
+    listed = dataclasses.replace(REPO, features={"issues": True, "wiki": False})
+    result = await repo_admin.make_features_worker("hugoh", True)(listed)
+    assert "would set: has_wiki=True" in result.line
+    assert github.reads == []
 
 
 # ---------------------------------------------------------------------------
@@ -2558,54 +1836,22 @@ async def test_features_worker_apply_from_listing_patches_then_verifies(monkeypa
 # ---------------------------------------------------------------------------
 
 
-def _watch_worker(monkeypatch, watched, *, dry_run):
-    calls = []
-
-    async def fake_api_json(method, path, **kwargs):
-        calls.append((method, path, kwargs.get("json")))
-        return {}
-
-    monkeypatch.setattr(repo_admin, "api_json", fake_api_json)
-    return repo_admin.make_watch_worker("hugoh", dry_run, watched), calls
-
-
-async def test_watch_worker_unchanged_and_call_free_when_already_watching(
-    monkeypatch,
-):
-    worker, calls = _watch_worker(monkeypatch, {f"hugoh/{REPO.name}"}, dry_run=False)
-    result = await worker(REPO)
+@pytest.mark.parametrize("name", ["repo", "REPO"])
+async def test_watch_leaves_a_watched_repo_alone(monkeypatch, name):
+    github = FakeGitHub(monkeypatch)
+    worker = repo_admin.make_watch_worker("hugoh", False, {"hugoh/repo"})
+    result = await worker(dataclasses.replace(REPO, name=name))
     assert result.status == Status.UNCHANGED
-    assert calls == []
+    assert github.writes == []
 
 
-async def test_watch_worker_matches_repo_names_case_insensitively(monkeypatch):
-    worker, calls = _watch_worker(
-        monkeypatch, {f"hugoh/{REPO.name}".lower()}, dry_run=False
-    )
-    result = await worker(dataclasses.replace(REPO, name=REPO.name.upper()))
-    assert result.status == Status.UNCHANGED
-    assert calls == []
-
-
-async def test_watch_worker_dry_run_reports_without_subscribing(monkeypatch):
-    worker, calls = _watch_worker(monkeypatch, set(), dry_run=True)
-    result = await worker(REPO)
-    assert "would watch" in result.line
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_watch_subscribes_when_not_watching(monkeypatch, dry_run):
+    github = FakeGitHub(monkeypatch)
+    result = await repo_admin.make_watch_worker("hugoh", dry_run, set())(REPO)
     assert result.status == Status.OK
-    assert calls == []
-
-
-async def test_watch_worker_subscribes_when_not_watching(monkeypatch):
-    worker, calls = _watch_worker(monkeypatch, set(), dry_run=False)
-    result = await worker(REPO)
-    assert result.status == Status.OK
-    assert calls == [
-        (
-            "PUT",
-            f"/repos/hugoh/{REPO.name}/subscription",
-            {"subscribed": True, "ignored": False},
-        )
-    ]
+    subscribed = ("PUT", "/subscription", {"subscribed": True, "ignored": False})
+    assert github.writes == ([] if dry_run else [subscribed])
 
 
 async def test_watched_repos_reads_the_users_subscriptions_in_one_listing(

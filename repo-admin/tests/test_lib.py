@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import subprocess
+import traceback
 from pathlib import Path
 
 import httpx
@@ -293,7 +294,7 @@ def test_load_secrets_rejects_non_list_spec(enc_file, monkeypatch):
             cmd, 0, stdout="N: v\n", stderr=""
         ),
     )
-    with pytest.raises(GhError, match="expected a list"):
+    with pytest.raises(GhError, match="N: Input should be a valid list"):
         lib.load_secrets()
 
 
@@ -501,6 +502,57 @@ def test_workflow_config_names_splits_secrets_and_vars_and_drops_github_token():
     secrets, variables = lib.workflow_config_names([text])
     assert secrets == {"PR_DIGEST_PAT"}
     assert variables == {"SMTP_HOST"}
+
+
+def test_workflow_config_names_finds_every_reference_in_an_expression():
+    text = """
+token: ${{ secrets.APP_TOKEN || secrets.FALLBACK || github.token }}
+flag: ${{ inputs.x && format('{0}', vars.NESTED) }}
+not_ours: ${{ needs.setup.outputs.secrets.NOPE }} secrets.ALSO_NOPE
+"""
+    assert lib.workflow_config_names([text]) == ({"APP_TOKEN", "FALLBACK"}, {"NESTED"})
+
+
+@pytest.mark.parametrize(
+    ("spec", "where"),
+    [
+        ([{"repos": ["r"], "value": ["hunter2"]}], "NAME.0.value"),
+        ([{"repos": ["r"], "value": "hunter2", "enviroment": "x"}], "NAME.0.enviro"),
+        ("hunter2", "NAME"),
+    ],
+)
+def test_a_malformed_secret_is_located_but_never_quoted(monkeypatch, spec, where):
+    monkeypatch.setattr(lib, "_decrypt_enc", lambda path: {"NAME": spec})
+    with pytest.raises(GhError, match=f"secrets.enc.yaml: {where}") as caught:
+        lib.load_secrets()
+    rendered = "".join(traceback.format_exception(caught.value))
+    assert "hunter2" not in rendered
+
+
+def test_load_secrets_reads_blanks_as_empty(monkeypatch):
+    spec = [None, {"repos": None, "value": None}]
+    monkeypatch.setattr(lib, "_decrypt_enc", lambda path: {"NAME": spec})
+    assert lib.load_secrets() == {"NAME": [{"repos": [], "value": ""}] * 2}
+
+
+@pytest.mark.parametrize(
+    ("file", "text", "load"),
+    [
+        ("FORKS_INCLUDE_FILE", "- 123\n", "default_include_forks"),
+        ("PAGES_DOMAINS_FILE", "a: [x]\n", "default_pages_domains"),
+        ("REQUIRED_CHECK_IGNORE_FILE", "a: lint\n", "default_required_check_ignore"),
+        ("RELEASE_BYPASS_FILE", "repos: [a]\n", "default_release_apps"),
+        ("RELEASE_BYPASS_FILE", "app_id: x\nrepos: [a]\n", "default_release_apps"),
+        ("VARIABLES_FILE", "A: {repo: [x]}\n", "default_variables"),
+        ("VARIABLES_FILE", "A: [\n", "default_variables"),
+    ],
+)
+def test_config_mistakes_name_the_file(monkeypatch, tmp_path, file, text, load):
+    path = tmp_path / "the-file.yaml"
+    path.write_text(text)
+    monkeypatch.setattr(lib, file, path)
+    with pytest.raises(GhError, match="the-file.yaml"):
+        getattr(lib, load)()
 
 
 async def test_fetch_workflow_texts_downloads_each_yaml_file(

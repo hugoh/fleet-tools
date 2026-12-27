@@ -2,7 +2,15 @@ import asyncio
 
 import protection
 import pytest
-from helpers import PRIVATE_REPO, REPO, _FakeResponse, _FakeResponseWithJson
+import rulesets
+from helpers import (
+    PRIVATE_REPO,
+    REPO,
+    FakeGitHub,
+    _FakeResponse,
+    _FakeResponseWithJson,
+    patch_api,
+)
 from lib import GhError, Status
 
 # ---------------------------------------------------------------------------
@@ -81,7 +89,6 @@ def _branch_protection_worker(
     track_calls=False,
     clear_stale_checks=False,
     repo_rulesets=(),
-    org_rulesets=(),
     reported=(),
     ignored_checks=None,
     verbose=False,
@@ -112,15 +119,15 @@ def _branch_protection_worker(
     async def fake_check_runs(owner, name, sha):
         return [_run(check, "success") for check in reported]
 
-    async def fake_rulesets(owner, name, default_branch):
-        return list(repo_rulesets), list(org_rulesets)
+    async def fake_rulesets(owner, repo):
+        return list(repo_rulesets)
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
     monkeypatch.setattr(protection, "required_checks", lambda docs: list(contexts))
     monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
-    monkeypatch.setattr(protection, "_matching_rulesets", fake_rulesets)
+    monkeypatch.setattr(protection.rulesets, "gating", fake_rulesets)
     monkeypatch.setattr(protection, "_github_actions_check_runs", fake_check_runs)
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     worker = protection.make_branch_protection_worker(
         owner="hugoh",
         dry_run=dry_run,
@@ -149,7 +156,7 @@ async def test_branch_protection_worker_apply_ok_when_no_prs_yet(monkeypatch):
         return _FakeResponse(404) if method == "GET" else _FakeResponse(200)
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     worker = protection.make_branch_protection_worker(owner="hugoh", dry_run=False)
     result = await worker(REPO)
     assert result.status == Status.OK
@@ -436,7 +443,7 @@ def _branch_unprotect_worker(monkeypatch, *, dry_run, status_code, track_calls=F
             calls.append(method)
         return response
 
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     worker = protection.make_branch_unprotect_worker(owner="hugoh", dry_run=dry_run)
     return (worker, calls) if track_calls else worker
 
@@ -493,7 +500,7 @@ async def test_workflow_docs_skips_files_it_cannot_parse(monkeypatch):
             raise ValueError("no text content")
         return "a: [" if path.endswith("broken.yml") else "jobs: {}"
 
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     monkeypatch.setattr(protection, "file_text", fake_file_text)
     assert await protection._workflow_docs("hugoh", "r", "main") == [{"jobs": {}}]
 
@@ -505,7 +512,7 @@ async def test_workflow_docs_does_not_hide_a_failed_request(monkeypatch):
     async def fake_file_text(owner, repo, path, *, ref):
         raise GhError("down", status_code=500)
 
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     monkeypatch.setattr(protection, "file_text", fake_file_text)
     with pytest.raises(GhError, match="down"):
         await protection._workflow_docs("hugoh", "r", "main")
@@ -515,7 +522,7 @@ async def test_workflow_docs_empty_when_no_workflows_dir(monkeypatch):
     async def fake_api_raw(method, path, **kwargs):
         return _FakeResponse(404)
 
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     assert await protection._workflow_docs("hugoh", "r", "main") == []
 
 
@@ -561,35 +568,58 @@ def _ruleset(contexts=("hk / lint",), *, rid=1, enforcement="active", **over):
     return rs
 
 
-def test_checks_target_current_contexts_union():
+def test_required_checks_are_the_union_of_both_places():
     classic = {"required_status_checks": {"contexts": ["a"], "strict": True}}
-    target = protection.ChecksTarget(
-        classic=classic, repo_rulesets=[_ruleset(["b", "c"])]
-    )
-    assert target.mechanism == "both"
-    assert target.current_contexts() == ["a", "b", "c"]
+    gates = [_ruleset(["b", "c"])]
+    assert protection._current_contexts(classic, gates) == ["a", "b", "c"]
+    assert protection._current_contexts(None, gates) == ["b", "c"]
 
 
-def test_checks_target_mechanism_ruleset_only():
-    target = protection.ChecksTarget(classic=None, repo_rulesets=[_ruleset()])
-    assert target.mechanism == "ruleset"
-    assert target.current_contexts() == ["hk / lint"]
+async def test_gating_rulesets_are_active_ones_with_checks_on_the_default_branch(
+    monkeypatch,
+):
+    stored = {
+        1: _ruleset(rid=1),
+        2: _ruleset(rid=2, enforcement="disabled"),
+        3: _ruleset(rid=3, rules=[{"type": "deletion"}]),
+        4: _ruleset(rid=4, conditions={"ref_name": {"include": ["refs/heads/x"]}}),
+    }
+    listing = [{"id": i, "enforcement": rs["enforcement"]} for i, rs in stored.items()]
+    state = {f"/rulesets/{i}": rs for i, rs in stored.items()}
+    FakeGitHub(monkeypatch, {"/rulesets": listing, **state})
+    assert await rulesets.gating("hugoh", REPO) == [stored[1]]
 
 
-def test_ruleset_ref_matches():
-    m = protection._ruleset_ref_matches
-    assert m({"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}, "main")
-    assert m({"ref_name": {"include": ["~ALL"]}}, "trunk")
-    assert m({"ref_name": {"include": ["refs/heads/main"]}}, "main")
-    assert not m({"ref_name": {"include": ["refs/heads/release/*"]}}, "main")
-    assert not m(
-        {"ref_name": {"include": ["~ALL"], "exclude": ["refs/heads/main"]}}, "main"
-    )
+async def test_a_private_repo_without_rulesets_has_no_gating_ones(monkeypatch):
+    FakeGitHub(monkeypatch, {"/rulesets": 403})
+    assert await rulesets.gating("hugoh", PRIVATE_REPO) == []
 
 
-def test_ruleset_checks_payload_round_trips_everything_else():
+async def test_a_ruleset_that_cannot_be_read_is_not_taken_for_a_missing_one(
+    monkeypatch,
+):
+    listing = [{"id": 1, "enforcement": "active"}]
+    FakeGitHub(monkeypatch, {"/rulesets": listing, "/rulesets/1": 500})
+    with pytest.raises(GhError):
+        await rulesets.gating("hugoh", REPO)
+
+
+def test_ruleset_targets_the_default_branch():
+    def m(include, exclude=()):
+        ref = {"include": include, "exclude": list(exclude)}
+        return rulesets._targets({"conditions": {"ref_name": ref}}, "main")
+
+    assert m(["~DEFAULT_BRANCH"])
+    assert m(["~ALL"])
+    assert m(["refs/heads/main"])
+    assert m(["refs/heads/ma*"])
+    assert not m(["refs/heads/release/*"])
+    assert not m(["~ALL"], ["refs/heads/main"])
+
+
+def test_with_checks_round_trips_everything_else():
     ruleset = _ruleset(["check"], integration=None)
-    payload = protection.ruleset_checks_payload(ruleset, ["hk / lint"])
+    payload = rulesets.with_checks(ruleset, ["hk / lint"])
     assert set(payload) == {
         "name",
         "target",
@@ -604,25 +634,32 @@ def test_ruleset_checks_payload_round_trips_everything_else():
     assert rule_types == ["pull_request", "required_status_checks", "deletion"]
     checks_rule = payload["rules"][1]["parameters"]
     assert checks_rule["required_status_checks"] == [
-        {"context": "hk / lint", "integration_id": protection.GITHUB_ACTIONS_APP_ID}
+        {"context": "hk / lint", "integration_id": rulesets.GITHUB_ACTIONS_APP_ID}
     ]
     assert checks_rule["strict_required_status_checks_policy"] is True
 
 
-def test_ruleset_checks_payload_preserves_null_integration_when_set_unchanged():
+def test_with_checks_preserves_null_integration_when_set_unchanged():
     ruleset = _ruleset(["hk / lint"], integration=None)
-    payload = protection.ruleset_checks_payload(ruleset, ["hk / lint"])
+    payload = rulesets.with_checks(ruleset, ["hk / lint"])
     assert payload["rules"][1]["parameters"]["required_status_checks"] == [
         {"context": "hk / lint"}
     ]
 
 
-def test_checks_target_up_to_date_ruleset():
-    target = protection.ChecksTarget(
-        classic=None, repo_rulesets=[_ruleset(["hk / lint"])]
-    )
-    assert protection.checks_target_up_to_date(target, ["hk / lint"]) is True
-    assert protection.checks_target_up_to_date(target, ["check"]) is False
+def test_a_ruleset_is_only_updated_when_its_checks_differ():
+    live = _ruleset(["hk / lint"])
+
+    def writes(live, wanted):
+        desired = rulesets.with_checks(live, wanted)
+        return rulesets.update("hugoh", REPO, live, desired)
+
+    assert writes(live, ["hk / lint"]) == []
+    assert [w[:2] for w in writes(live, ["check"])] == [
+        ("PUT", "/repos/hugoh/repo/rulesets/1")
+    ]
+    lax = _ruleset(rules=[_checks_rule(["hk / lint"], strict=False)])
+    assert writes(lax, ["hk / lint"])
 
 
 # ---------------------------------------------------------------------------
@@ -637,13 +674,13 @@ def _patch_branch_protection_lookups(monkeypatch, *, contexts, matching_rulesets
     async def fake_docs(owner, name, ref):
         return []
 
-    async def fake_rulesets(owner, name, default_branch):
-        return list(matching_rulesets), []
+    async def fake_rulesets(owner, repo):
+        return list(matching_rulesets)
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
     monkeypatch.setattr(protection, "required_checks", lambda docs: list(contexts))
     monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
-    monkeypatch.setattr(protection, "_matching_rulesets", fake_rulesets)
+    monkeypatch.setattr(protection.rulesets, "gating", fake_rulesets)
 
 
 def _ruleset_worker(monkeypatch, *, dry_run, contexts, repo_rulesets, classic_code=404):
@@ -658,7 +695,7 @@ def _ruleset_worker(monkeypatch, *, dry_run, contexts, repo_rulesets, classic_co
             return _FakeResponse(classic_code)
         return _FakeResponse(200)
 
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     worker = protection.make_branch_protection_worker(owner="hugoh", dry_run=dry_run)
     return worker, calls
 
@@ -689,21 +726,8 @@ async def test_ruleset_worker_apply_puts_full_round_tripped_body(monkeypatch):
     assert path == "/repos/hugoh/repo/rulesets/1"
     assert body["bypass_actors"] == ruleset["bypass_actors"]
     assert body["rules"][1]["parameters"]["required_status_checks"] == [
-        {"context": "hk / lint", "integration_id": protection.GITHUB_ACTIONS_APP_ID}
+        {"context": "hk / lint", "integration_id": rulesets.GITHUB_ACTIONS_APP_ID}
     ]
-
-
-async def test_ruleset_worker_evaluate_mode_is_limited(monkeypatch):
-    worker, _calls = _ruleset_worker(
-        monkeypatch,
-        dry_run=False,
-        contexts=["hk / lint"],
-        repo_rulesets=[_ruleset(["check"], enforcement="evaluate")],
-    )
-    result = await worker(REPO)
-    assert result.status == Status.LIMITED
-    assert result.tag == protection.Tag.ATTENTION
-    assert "evaluate mode" in result.line
 
 
 async def test_ruleset_worker_multiple_rulesets_reports_and_skips(monkeypatch):
@@ -720,7 +744,23 @@ async def test_ruleset_worker_multiple_rulesets_reports_and_skips(monkeypatch):
     assert not any(m == "PUT" for m, _p, _j in calls)
 
 
-async def test_both_mechanism_writes_classic_and_ruleset(monkeypatch):
+async def test_a_gate_in_both_places_is_updated_in_both(monkeypatch):
+    worker, calls = _ruleset_worker(
+        monkeypatch,
+        dry_run=False,
+        contexts=["hk / lint"],
+        repo_rulesets=[_ruleset(["check"])],
+        classic_code=200,
+    )
+    result = await worker(REPO)
+    assert "updated classic + ruleset: +hk / lint, -check" in result.line
+    assert [p for m, p, _j in calls if m == "PUT"] == [
+        "/repos/hugoh/repo/branches/main/protection",
+        "/repos/hugoh/repo/rulesets/1",
+    ]
+
+
+async def test_only_the_place_that_drifted_is_updated(monkeypatch):
     worker, calls = _ruleset_worker(
         monkeypatch,
         dry_run=False,
@@ -728,176 +768,25 @@ async def test_both_mechanism_writes_classic_and_ruleset(monkeypatch):
         repo_rulesets=[_ruleset(["hk / lint"])],
         classic_code=200,
     )
-    # classic GET returns 200 with empty body -> not up to date -> both PUTs
-    result = await worker(REPO)
-    assert result.tag is None
-    puts = [p for m, p, _j in calls if m == "PUT"]
-    assert any(p.endswith("/protection") for p in puts)
-    assert any(p == "/repos/hugoh/repo/rulesets/1" for p in puts)
-
-
-# ---------------------------------------------------------------------------
-# protection sync -- ruleset fallback for plan-gated private repos
-# ---------------------------------------------------------------------------
-
-
-def test_new_ruleset_payload_shape():
-    payload = protection.new_ruleset_payload("main", ["hk / lint", "build"])
-    assert payload["name"] == protection.MANAGED_RULESET_NAME
-    assert payload["target"] == "branch"
-    assert payload["enforcement"] == "active"
-    assert payload["conditions"]["ref_name"]["include"] == ["~DEFAULT_BRANCH"]
-    assert [r["type"] for r in payload["rules"]] == [
-        "pull_request",
-        "required_status_checks",
-        "non_fast_forward",
-        "deletion",
-    ]
-    assert payload["rules"][0]["parameters"]["required_approving_review_count"] == 0
-    checks = payload["rules"][1]["parameters"]
-    assert checks["strict_required_status_checks_policy"] is True
-    assert checks["required_status_checks"] == [
-        {"context": "build", "integration_id": protection.GITHUB_ACTIONS_APP_ID},
-        {"context": "hk / lint", "integration_id": protection.GITHUB_ACTIONS_APP_ID},
-    ]
-    assert payload["bypass_actors"] == [
-        {
-            "actor_type": "RepositoryRole",
-            "actor_id": protection.REPO_ADMIN_ROLE_ID,
-            "bypass_mode": "always",
-        }
+    await worker(REPO)
+    assert [p for m, p, _j in calls if m == "PUT"] == [
+        "/repos/hugoh/repo/branches/main/protection"
     ]
 
 
-def test_new_ruleset_payload_no_contexts_omits_checks_rule():
-    payload = protection.new_ruleset_payload("main", [])
-    assert [r["type"] for r in payload["rules"]] == [
-        "pull_request",
-        "non_fast_forward",
-        "deletion",
-    ]
-
-
-def _plan_gated_ruleset_worker(
-    monkeypatch,
-    *,
-    dry_run,
-    contexts=("hk / lint",),
-    ruleset_listing=(),
-    ruleset_list_status=200,
-    matching=(),
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_a_private_repo_without_protection_in_its_plan_is_only_reported(
+    monkeypatch, dry_run
 ):
-    calls = []
-    _patch_branch_protection_lookups(
-        monkeypatch, contexts=contexts, matching_rulesets=matching
+    monkeypatch.setattr(protection, "required_checks", lambda docs: ["ci-gate"])
+    github = FakeGitHub(
+        monkeypatch, {"/branches/main/protection": 403, "/rulesets": 403}
     )
-
-    async def fake_api_raw(method, path, **kwargs):
-        calls.append((method, path, kwargs.get("json")))
-        if path.endswith("/protection"):
-            return _FakeResponse(403)
-        if method == "GET" and path.endswith("/rulesets"):
-            if ruleset_list_status != 200:
-                return _FakeResponse(ruleset_list_status)
-            return _FakeResponseWithJson(200, list(ruleset_listing))
-        return _FakeResponse(200)
-
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
-    worker = protection.make_branch_protection_worker(owner="hugoh", dry_run=dry_run)
-    return worker, calls
-
-
-async def test_plan_gated_worker_creates_ruleset_when_contexts_sampled(monkeypatch):
-    worker, calls = _plan_gated_ruleset_worker(
-        monkeypatch, dry_run=False, contexts=["hk / lint"]
-    )
-    result = await worker(REPO)
-    assert result.status == Status.OK
-    assert result.tag is None
-    posts = [c for c in calls if c[0] == "POST"]
-    assert len(posts) == 1
-    _method, path, body = posts[0]
-    assert path == "/repos/hugoh/repo/rulesets"
-    assert [r["type"] for r in body["rules"]] == [
-        "pull_request",
-        "required_status_checks",
-        "non_fast_forward",
-        "deletion",
-    ]
-    assert body["bypass_actors"][0]["actor_type"] == "RepositoryRole"
-    assert "created ruleset: +hk / lint" in result.line
-
-
-async def test_plan_gated_worker_dry_run_reports_would_create_no_post(monkeypatch):
-    worker, calls = _plan_gated_ruleset_worker(
-        monkeypatch, dry_run=True, contexts=["hk / lint"]
-    )
-    result = await worker(REPO)
-    assert result.status == Status.OK
-    assert "would create ruleset: +hk / lint" in result.line
-    assert not any(m == "POST" for m, _p, _j in calls)
-
-
-async def test_plan_gated_worker_reports_skip_when_rulesets_also_plan_gated(
-    monkeypatch,
-):
-    # A private repo on a plan without branch protection also can't create
-    # repository rulesets -- GET /rulesets 403s. Dry-run must say so, not
-    # promise "would create ruleset" (which apply then can't deliver).
-    worker, calls = _plan_gated_ruleset_worker(
-        monkeypatch, dry_run=True, contexts=["hk / lint"], ruleset_list_status=403
-    )
-    result = await worker(REPO)
-    assert result.status == Status.LIMITED_UNCHANGED
+    worker = protection.make_branch_protection_worker("hugoh", dry_run)
+    result = await worker(PRIVATE_REPO)
     assert result.status == Status.LIMITED_UNCHANGED
     assert "plan disallows protection" in result.line
-    assert "would create ruleset" not in result.line
-    assert not any(m == "POST" for m, _p, _j in calls)
-
-
-async def test_plan_gated_worker_apply_skips_when_rulesets_also_plan_gated(monkeypatch):
-    worker, calls = _plan_gated_ruleset_worker(
-        monkeypatch, dry_run=False, contexts=["hk / lint"], ruleset_list_status=403
-    )
-    result = await worker(REPO)
-    assert result.status == Status.LIMITED_UNCHANGED
-    assert not any(m == "POST" for m, _p, _j in calls)
-
-
-async def test_plan_gated_worker_still_skips_when_no_contexts(monkeypatch):
-    worker, calls = _plan_gated_ruleset_worker(monkeypatch, dry_run=False, contexts=[])
-    result = await worker(REPO)
-    assert result.status == Status.LIMITED_UNCHANGED
-    assert result.status == Status.LIMITED_UNCHANGED
-    assert "plan disallows protection" in result.line
-    assert not any(m == "POST" for m, _p, _j in calls)
-
-
-async def test_plan_gated_worker_idempotent_once_ruleset_exists(monkeypatch):
-    worker, calls = _plan_gated_ruleset_worker(
-        monkeypatch,
-        dry_run=False,
-        contexts=["hk / lint"],
-        matching=[_ruleset(["hk / lint"])],
-    )
-    result = await worker(REPO)
-    assert result.status == Status.UNCHANGED
-    assert not any(m in ("POST", "PUT") for m, _p, _j in calls)
-
-
-async def test_plan_gated_worker_manual_attention_when_plain_branch_ruleset_exists(
-    monkeypatch,
-):
-    worker, calls = _plan_gated_ruleset_worker(
-        monkeypatch,
-        dry_run=False,
-        contexts=["hk / lint"],
-        ruleset_listing=[{"id": 9, "enforcement": "active"}],
-    )
-    result = await worker(REPO)
-    assert result.status == Status.LIMITED_UNCHANGED
-    assert result.tag == protection.Tag.ATTENTION
-    assert not any(m == "POST" for m, _p, _j in calls)
+    assert github.writes == []
 
 
 async def test_ruleset_worker_dry_run_multiple_rulesets_is_tagged(monkeypatch):
@@ -960,7 +849,7 @@ async def test_worker_records_the_audit_with_the_contexts_it_decided_on(monkeypa
         return protection.RepoAudit(ungated=["release"])
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     monkeypatch.setattr(protection, "audit_repo", fake_audit)
     audits = {}
     worker = protection.make_branch_protection_worker(
@@ -982,7 +871,7 @@ async def test_a_failing_audit_does_not_fail_the_sync(monkeypatch):
         raise protection.GhError("boom", status_code=500)
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     monkeypatch.setattr(protection, "audit_repo", broken_audit)
     audits = {}
     worker = protection.make_branch_protection_worker(
@@ -1063,7 +952,7 @@ async def test_workflow_docs_fetches_files_concurrently(monkeypatch):
         return "jobs: {}"
 
     tracked = _Concurrency(fake_file_text)
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     monkeypatch.setattr(protection, "file_text", tracked)
     assert len(await protection._workflow_docs("hugoh", "repo", "main")) == 3
     assert tracked.peak == 3
@@ -1075,7 +964,7 @@ async def test_audit_repo_reads_its_sources_concurrently(monkeypatch):
 
     tracked = _Concurrency(fake_api_json)
     monkeypatch.setattr(protection, "api_json", tracked)
-    plan = protection._Plan(REPO, protection.ChecksTarget(None), [], [])
+    plan = protection._Plan(REPO, None, [], [])
     await protection.audit_repo("hugoh", REPO, plan)
     assert tracked.peak == 2
 
@@ -1089,6 +978,5 @@ async def test_jobs_outside_a_gate_are_only_reported_where_a_gate_can_be_require
 
     monkeypatch.setattr(protection, "api_json", fake_api_json)
     docs = [{"on": "pull_request", "jobs": {"lint": {}}}]
-    target = protection.ChecksTarget(None)
-    plan = protection._Plan(REPO, target, [], [], docs, plan_gated=plan_gated)
+    plan = protection._Plan(REPO, None, [], [], docs, plan_gated=plan_gated)
     assert (await protection.audit_repo("hugoh", REPO, plan)).unlisted == unlisted

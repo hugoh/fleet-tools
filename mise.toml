@@ -41,6 +41,10 @@ description = "Run the repokit test suite"
 dir = "repokit"
 run = "uv run pytest"
 
+[tasks."test:workspace"]
+description = "Run the tests of the workspace itself"
+run = "uv run --with pytest pytest tests"
+
 [tasks.docs]
 description = "Build API docs for every documented package into public/"
 depends = ["docs:*"]

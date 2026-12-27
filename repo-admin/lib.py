@@ -21,7 +21,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
 
+import config_models
 import yaml
+from pydantic import TypeAdapter
 from reconcilekit.render import console
 from rich.progress import SpinnerColumn, TextColumn
 
@@ -47,12 +49,9 @@ from reconcilekit import (
     ReconcileError,
     Status,
     classify_status,
-    partition_fields,
     print_status,
     progress_bar,
     result_line,
-    run_reconcile,
-    summary_status,
     unavailable_suffix,
 )
 from repokit import (
@@ -123,6 +122,7 @@ __all__ = [  # re-exported from asyncgh / reconcilekit / repokit for repo-admin'
     "Repo",
     "RepoResult",
     "Status",
+    "Write",
     "aclose_client",
     "api_json",
     "api_raw",
@@ -137,22 +137,53 @@ __all__ = [  # re-exported from asyncgh / reconcilekit / repokit for repo-admin'
     "graphql",
     "list_repos",
     "paginated",
-    "partition_fields",
     "print_status",
     "progress_bar",
     "public_repos",
     "raise_for_error",
+    "reconcile_writes",
     "result_line",
     "run_cli",
     "run_parallel",
-    "run_reconcile",
+    "send",
     "set_repo_secret",
     "set_repo_variable",
     "startup_spinner",
-    "summary_status",
     "unavailable_suffix",
     "unmatched_include_forks",
 ]
+
+# (method, path, body)
+Write = tuple[str, str, dict | None]
+
+
+async def send(writes: Iterable[Write]) -> None:
+    """Makes each write in order, stopping at the first one GitHub refuses."""
+    for method, path, body in writes:
+        raise_for_error(await api_raw(method, path, json=body))
+
+
+async def reconcile_writes(
+    repo: Repo,
+    writes: list[Write],
+    *,
+    dry_run: bool,
+    planned: str,
+    applied: str,
+    unchanged: str,
+    at_target: bool = True,
+    tag: str | None = None,
+) -> RepoResult:
+    """The end of every worker that boils down to the writes a repo still needs:
+    makes them unless `dry_run`, and reports. `at_target=False` says that they
+    don't get the repo all the way.
+    """
+    if writes and not dry_run:
+        await send(writes)
+    status = classify_status(at_target=at_target, changed=bool(writes))
+    detail = unchanged if not writes else planned if dry_run else applied
+    return RepoResult(repo, result_line(repo.name, detail, status), status, tag=tag)
+
 
 LIB_DIR = Path(__file__).resolve().parent
 
@@ -180,23 +211,22 @@ VARIABLES_ENC_FILE = CONFIG_DIR / "variables.enc.yaml"
 SOPS_CONFIG_FILE = CONFIG_DIR / ".sops.yaml"
 
 
-def _load_yaml(path: Path):
-    """Parsed YAML from `path`, or None if the file isn't there. The plaintext
-    config files are all optional -- a config dir that omits one just means
-    that policy is empty (unlike the sops files, whose absence is an error).
+def _load[T](path: Path, adapter: TypeAdapter[T], empty: object) -> T:
+    """`path` parsed and validated. The plaintext config files are all optional:
+    one that is absent or has only comments counts as `empty`, unlike the sops
+    files, whose absence is an error.
     """
     try:
-        return yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(path.read_text())
     except FileNotFoundError:
-        return None
+        raw = None
+    except yaml.YAMLError as exc:
+        raise GhError(f"{path.name}: {exc}") from exc
+    return config_models.parse(path.name, adapter, empty if raw is None else raw)
 
 
 def _yaml_name_set(path: Path) -> set[str]:
-    """Repo names from a YAML sequence file (one `- name` per line, `#`
-    comments native to YAML). An empty, absent, or comment-only file yields
-    an empty set.
-    """
-    return set(_load_yaml(path) or [])
+    return set(_load(path, config_models.NAMES, []))
 
 
 def default_include_forks() -> set[str]:
@@ -240,48 +270,34 @@ def default_required_check_ignore() -> dict[str, set[str]]:
     (a YAML mapping of repo name to a list of check names). For housekeeping jobs
     that post PR checks without gating merges.
     """
-    raw = _load_yaml(REQUIRED_CHECK_IGNORE_FILE) or {}
-    return {repo: set(checks or []) for repo, checks in raw.items()}
+    raw = _load(REQUIRED_CHECK_IGNORE_FILE, config_models.CHECKS_BY_REPO, {})
+    return {repo: set(checks) for repo, checks in raw.items()}
 
 
 def default_release_apps() -> dict[str, int]:
     """Repo -> ID of the GitHub App allowed to push release commits to its
     default branch, read from release-bypass.yaml.
     """
-    raw = _load_yaml(RELEASE_BYPASS_FILE) or {}
-    return {repo: raw["app_id"] for repo in raw.get("repos") or []}
-
-
-ENVIRONMENT_KEYS = ("branches", "tags", "protected_branches", "reviewers")
+    config = _load(RELEASE_BYPASS_FILE, config_models.RELEASE_BYPASS, {})
+    if config.app_id is None:
+        return {}
+    return dict.fromkeys(config.repos, config.app_id)
 
 
 def default_environments() -> dict[str, dict[str, dict]]:
     """`repo -> {environment: spec}` from environments.yaml, a list of
     `{name, repos, branches?, tags?, protected_branches?, reviewers?}` entries.
-    A typo would silently leave an environment open, so it is an error.
+    A spec holds only the keys its entry has.
     """
     config: dict[str, dict[str, dict]] = {}
-    for entry in _load_yaml(ENVIRONMENTS_FILE) or []:
-        spec = {k: v for k, v in entry.items() if k not in ("name", "repos")}
-        name = entry["name"]
-        if unknown := set(spec) - set(ENVIRONMENT_KEYS):
-            raise GhError(
-                f"{ENVIRONMENTS_FILE.name}: {name}: unknown key "
-                f"{', '.join(sorted(unknown))}"
-            )
-        if "reviewers" in spec and not isinstance(spec["reviewers"], list):
-            raise GhError(f"{ENVIRONMENTS_FILE.name}: {name}: reviewers must be a list")
-        if spec.get("protected_branches") and {"branches", "tags"} & set(spec):
-            raise GhError(
-                f"{ENVIRONMENTS_FILE.name}: {name}: protected_branches "
-                "excludes branches and tags"
-            )
-        for repo in entry["repos"]:
-            if name in config.setdefault(repo, {}):
+    for entry in _load(ENVIRONMENTS_FILE, config_models.ENVIRONMENTS, []):
+        spec = entry.model_dump(exclude={"name", "repos"}, exclude_unset=True)
+        for repo in entry.repos:
+            if entry.name in config.setdefault(repo, {}):
                 raise GhError(
-                    f"{ENVIRONMENTS_FILE.name}: {name} listed twice for {repo}"
+                    f"{ENVIRONMENTS_FILE.name}: {entry.name} listed twice for {repo}"
                 )
-            config[repo][name] = spec
+            config[repo][entry.name] = spec
     return config
 
 
@@ -290,35 +306,24 @@ def default_pages_domains() -> dict[str, str]:
     pages-domains.yaml -- the single source of truth, also consumed by the
     OpenTofu config that generates the matching DNS records.
     """
-    return _load_yaml(PAGES_DOMAINS_FILE) or {}
+    return _load(PAGES_DOMAINS_FILE, config_models.PAGES_DOMAINS, {})
 
 
-FEATURE_KEYS = ("issues", "wiki", "projects", "discussions")
+FEATURE_KEYS = tuple(config_models.Features.model_fields)
 
 
 def repo_features(name: str) -> dict[str, bool]:
     """Desired repo features for `name`: features.yaml's `"*"` entry
     overlaid with the repo's own entry. Empty when the file is absent or
-    names nothing, so an unconfigured fleet is left alone. An unknown
-    feature or non-boolean value is an error rather than a silent no-op.
+    names nothing, so an unconfigured fleet is left alone.
     """
-    raw = _load_yaml(FEATURES_FILE) or {}
-    merged = {**(raw.get("*") or {}), **(raw.get(name) or {})}
-    for key, value in merged.items():
-        if key not in FEATURE_KEYS or not isinstance(value, bool):
-            raise GhError(
-                f"{FEATURES_FILE.name}: {key}={value!r} for {name}: "
-                f"expected one of {', '.join(FEATURE_KEYS)} set to true/false"
-            )
-    return merged
-
-
-def _load_repo_map(path: Path) -> dict[str, list[str]]:
-    """The `name -> {repos: [...]}` shape of variables.yaml, flattened to
-    `name -> [repos]`.
-    """
-    raw = _load_yaml(path) or {}
-    return {name: cfg.get("repos", []) for name, cfg in raw.items()}
+    config = _load(FEATURES_FILE, config_models.FEATURES, {})
+    return {
+        key: value
+        for entry in ("*", name)
+        if entry in config
+        for key, value in config[entry].model_dump(exclude_unset=True).items()
+    }
 
 
 def default_variables() -> dict[str, list[str]]:
@@ -327,7 +332,8 @@ def default_variables() -> dict[str, list[str]]:
     repo's Actions variables aren't sensitive, so unlike secrets the
     name -> repo mapping stays in the clear.
     """
-    return _load_repo_map(VARIABLES_FILE)
+    config = _load(VARIABLES_FILE, config_models.VARIABLES, {})
+    return {name: variable.repos for name, variable in config.items()}
 
 
 def binding_environments(binding: dict) -> list[str | None]:
@@ -336,42 +342,20 @@ def binding_environments(binding: dict) -> list[str | None]:
     return environment if isinstance(environment, list) else [environment]
 
 
-def _normalize_bindings(name: str, spec: object) -> list[dict]:
-    """Validates one secret's `[{repos, value, environment?}, ...]` spec and
-    returns it with every field defaulted. A repo may appear under only one
-    binding of a given name and environment -- two values for the same target
-    is ambiguous, not a merge.
+def _check_one_value_per_target(name: str, bindings: list[dict]) -> None:
+    """A repo may appear under only one binding of a given name and environment:
+    two values for the same target is ambiguous, not a merge.
     """
-    if not isinstance(spec, list):
-        raise GhError(
-            f"{name} in {SECRETS_ENC_FILE.name}: expected a list of "
-            "{repos, value} bindings, got {type(spec).__name__}"
-        )
     seen: dict[str | None, set[str]] = {}
-    bindings: list[dict] = []
-    for entry in spec:
-        repos = list((entry or {}).get("repos", []))
-        binding = {"repos": repos, "value": (entry or {}).get("value", "")}
-        if (environment := (entry or {}).get("environment")) is not None:
-            binding["environment"] = environment
-        environments = binding_environments(binding)
-        if environment is not None and not (
-            environments and all(isinstance(e, str) for e in environments)
-        ):
-            raise GhError(
-                f"{name} in {SECRETS_ENC_FILE.name}: environment must be a name "
-                "or a list of names"
-            )
-        clash = {r for e in environments for r in seen.get(e, set()) & set(repos)}
-        if clash:
-            raise GhError(
-                f"{name} in {SECRETS_ENC_FILE.name}: "
-                f"{', '.join(sorted(clash))} listed in more than one binding"
-            )
-        for e in environments:
-            seen.setdefault(e, set()).update(repos)
-        bindings.append(binding)
-    return bindings
+    for binding in bindings:
+        for environment in binding_environments(binding):
+            taken = seen.setdefault(environment, set())
+            if clash := taken & set(binding["repos"]):
+                raise GhError(
+                    f"{name} in {SECRETS_ENC_FILE.name}: "
+                    f"{', '.join(sorted(clash))} listed in more than one binding"
+                )
+            taken.update(binding["repos"])
 
 
 def load_secrets() -> dict[str, list[dict]]:
@@ -380,8 +364,16 @@ def load_secrets() -> dict[str, list[dict]]:
     is sops-encrypted; the common case of one value across every target repo
     is a single-element list.
     """
-    raw = _decrypt_enc(SECRETS_ENC_FILE)
-    return {name: _normalize_bindings(name, spec) for name, spec in raw.items()}
+    parsed = config_models.parse(
+        SECRETS_ENC_FILE.name, config_models.SECRETS, _decrypt_enc(SECRETS_ENC_FILE)
+    )
+    config = {
+        name: [binding.model_dump(exclude_none=True) for binding in bindings]
+        for name, bindings in parsed.items()
+    }
+    for name, bindings in config.items():
+        _check_one_value_per_target(name, bindings)
+    return config
 
 
 def _decrypt_enc(path: Path) -> dict:
@@ -489,18 +481,19 @@ def edit_variables_file() -> int:
     return _edit_enc(VARIABLES_ENC_FILE)
 
 
-_WORKFLOW_CONFIG_REF = re.compile(r"\$\{\{\s*(secrets|vars)\.([A-Za-z_][A-Za-z0-9_]*)")
+_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+_CONFIG_REF = re.compile(r"(?<![\w.-])(secrets|vars)\.([A-Za-z_][A-Za-z0-9_]*)")
 
 
 def workflow_config_names(texts: Iterable[str]) -> tuple[set[str], set[str]]:
     """Scans GitHub Actions workflow YAML for `${{ secrets.X }}` /
-    `${{ vars.X }}` references, returning (secret_names, variable_names).
+    `${{ vars.X }}` references, wherever they are in the expression, returning (secret_names, variable_names).
     GITHUB_TOKEN is dropped -- it's always injected, never configured.
     """
     secrets: set[str] = set()
     variables: set[str] = set()
-    for text in texts:
-        for kind, name in _WORKFLOW_CONFIG_REF.findall(text):
+    for expression in _EXPRESSION.findall("\n".join(texts)):
+        for kind, name in _CONFIG_REF.findall(expression):
             if name == "GITHUB_TOKEN":
                 continue
             (secrets if kind == "secrets" else variables).add(name)

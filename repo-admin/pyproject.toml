@@ -7,10 +7,12 @@ dependencies = [
   "httpx2>=2.10",
   "hugoh-repokit",
   "jinja2>=3.1",
+  "pydantic>=2.11",
   "pynacl>=1.5",
   "pyyaml>=6",
   "reconcilekit",
   "rich>=13",
+  "ruamel.yaml>=0.18",
 ]
 
 [dependency-groups]
