@@ -18,6 +18,7 @@ import subprocess
 import sys
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
 from typing import cast
 
@@ -34,19 +35,15 @@ from asyncgh import (
     aclose_client,
     api_json,
     api_raw,
-    encrypt_secret_value,
     fetch_repos,
     file_text,
-    graphql,
     paginated,
-    public_repos,
     raise_for_error,
     set_repo_secret,
     set_repo_variable,
     viewer,
 )
 from reconcilekit import (
-    ReconcileError,
     Status,
     classify_status,
     print_status,
@@ -118,7 +115,6 @@ __all__ = [  # re-exported from asyncgh / reconcilekit / repokit for repo-admin'
     "DEFAULT_JOBS",
     "GhError",
     "GhRateLimitError",
-    "ReconcileError",
     "Repo",
     "RepoResult",
     "Status",
@@ -130,16 +126,13 @@ __all__ = [  # re-exported from asyncgh / reconcilekit / repokit for repo-admin'
     "classify_status",
     "console",
     "default_owner",
-    "encrypt_secret_value",
     "fetch_repos",
     "file_text",
     "filter_repos",
-    "graphql",
     "list_repos",
     "paginated",
     "print_status",
     "progress_bar",
-    "public_repos",
     "raise_for_error",
     "reconcile_writes",
     "result_line",
@@ -151,6 +144,7 @@ __all__ = [  # re-exported from asyncgh / reconcilekit / repokit for repo-admin'
     "startup_spinner",
     "unavailable_suffix",
     "unmatched_include_forks",
+    "viewer",
 ]
 
 # (method, path, body)
@@ -398,13 +392,18 @@ def _decrypt_enc(path: Path) -> dict:
     if result.returncode != 0:
         raise GhError(f"sops -d {path.name} failed: {result.stderr.strip()}")
     data = yaml.safe_load(result.stdout) or {}
-    data.pop("sops", None)  # sops metadata block, not a real entry
+    if isinstance(data, dict):
+        data.pop("sops", None)  # sops metadata block, not a real entry
     return data
 
 
 def decrypt_variables() -> dict[str, str]:
     """Variable name -> value, decrypted from variables.enc.yaml."""
-    return _decrypt_enc(VARIABLES_ENC_FILE)
+    return config_models.parse(
+        VARIABLES_ENC_FILE.name,
+        config_models.VARIABLE_VALUES,
+        _decrypt_enc(VARIABLES_ENC_FILE),
+    )
 
 
 def write_enc_file(path: Path, values: dict) -> None:
@@ -485,14 +484,34 @@ _EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 _CONFIG_REF = re.compile(r"(?<![\w.-])(secrets|vars)\.([A-Za-z_][A-Za-z0-9_]*)")
 
 
+def _if_conditions(node: object) -> Generator[str]:
+    """Every `if:` in a workflow: GitHub evaluates it without `${{ }}` too."""
+    if isinstance(node, dict):
+        if isinstance(condition := node.get("if"), str):
+            yield condition
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from _if_conditions(child)
+
+
+def _expressions(text: str) -> list[str]:
+    try:
+        conditions = list(_if_conditions(yaml.safe_load(text)))
+    except yaml.YAMLError:
+        conditions = []
+    return [*_EXPRESSION.findall(text), *conditions]
+
+
 def workflow_config_names(texts: Iterable[str]) -> tuple[set[str], set[str]]:
     """Scans GitHub Actions workflow YAML for `${{ secrets.X }}` /
-    `${{ vars.X }}` references, wherever they are in the expression, returning (secret_names, variable_names).
+    `${{ vars.X }}` references, wherever they are in the expression, and for
+    the same in a bare `if:`, returning (secret_names, variable_names).
     GITHUB_TOKEN is dropped -- it's always injected, never configured.
     """
     secrets: set[str] = set()
     variables: set[str] = set()
-    for expression in _EXPRESSION.findall("\n".join(texts)):
+    for expression in chain.from_iterable(map(_expressions, texts)):
         for kind, name in _CONFIG_REF.findall(expression):
             if name == "GITHUB_TOKEN":
                 continue
@@ -500,21 +519,40 @@ def workflow_config_names(texts: Iterable[str]) -> tuple[set[str], set[str]]:
     return secrets, variables
 
 
-async def fetch_workflow_texts(owner: str, repo: str) -> list[str]:
-    """Downloads every `.yml`/`.yaml` file under a repo's
-    `.github/workflows/` (the files GitHub Actions would run), decoded to
-    text. Returns [] when the repo has no workflows directory.
+async def fetch_workflow_texts(
+    owner: str, repo: str, ref: str | None = None
+) -> list[str]:
+    """The text of every `.yml`/`.yaml` file under a repo's
+    `.github/workflows/` (the files GitHub Actions would run), at `ref` or on
+    the default branch. Returns [] when there is no such directory, and leaves
+    out a file that has no text, such as a dangling symlink.
     """
-    listing = await api_raw("GET", f"/repos/{owner}/{repo}/contents/.github/workflows")
+    listing = await api_raw(
+        "GET",
+        f"/repos/{owner}/{repo}/contents/.github/workflows",
+        params={"ref": ref} if ref else None,
+    )
     if listing.status_code == 404:
         return []
     raise_for_error(listing)
-    texts: list[str] = []
-    for entry in listing.json():
-        if entry.get("type") != "file" or not entry["name"].endswith((".yml", ".yaml")):
-            continue
-        texts.append(await file_text(owner, repo, entry["path"]))
-    return texts
+    entries = listing.json()
+    if not isinstance(entries, list):
+        return []
+
+    async def text_of(name: str) -> str | None:
+        try:
+            return await file_text(owner, repo, f".github/workflows/{name}", ref=ref)
+        except ValueError:
+            return None
+
+    texts = await asyncio.gather(
+        *(
+            text_of(entry["name"])
+            for entry in entries
+            if entry.get("type") == "file" and entry["name"].endswith((".yml", ".yaml"))
+        )
+    )
+    return [text for text in texts if text is not None]
 
 
 async def list_repos(

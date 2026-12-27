@@ -14,7 +14,7 @@ from workflows import (
     jobs_of,
     push_only_jobs,
     runs_on_every_pull_request,
-    triggers,
+    runs_on_pull_requests_to,
 )
 
 _SEMANTIC_PR = "semantic-pr"
@@ -32,8 +32,8 @@ def _pull_request_jobs(doc: dict) -> dict[str, dict]:
     return {key: job for key, job in jobs.items() if key not in skipped}
 
 
-def _required_jobs(doc: dict) -> dict[str, dict]:
-    if not runs_on_every_pull_request(doc):
+def _required_jobs(doc: dict, branch: str) -> dict[str, dict]:
+    if not runs_on_every_pull_request(doc, branch):
         return {}
     return {
         key: job
@@ -42,23 +42,23 @@ def _required_jobs(doc: dict) -> dict[str, dict]:
     }
 
 
-def required_checks(docs: list[dict]) -> list[str]:
+def required_checks(docs: list[dict], branch: str) -> list[str]:
     return sorted(
         _check_name(key, job)
         for doc in docs
-        for key, job in _required_jobs(doc).items()
+        for key, job in _required_jobs(doc, branch).items()
     )
 
 
-def ungated_jobs(docs: list[dict]) -> list[str]:
-    """Jobs that run on pull requests without a required check waiting on them,
+def ungated_jobs(docs: list[dict], branch: str) -> list[str]:
+    """Jobs that run on pull requests into `branch` without a required check waiting on them,
     so a pull request can merge while they fail.
     """
     ungated = []
     for doc in docs:
-        if "pull_request" not in triggers(doc):
+        if not runs_on_pull_requests_to(doc, branch):
             continue
-        required = _required_jobs(doc)
+        required = _required_jobs(doc, branch)
         jobs = jobs_of(doc)
         behind = set(required).union(*(closure(jobs, key) for key in required))
         ungated += [
