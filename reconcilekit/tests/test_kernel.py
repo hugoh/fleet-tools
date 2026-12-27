@@ -233,3 +233,15 @@ async def test_run_parallel_stops_on_fatal_error_and_raises_it_once(capsys):
         await run_parallel(targets, worker, jobs=1, fatal=Fatal)
     assert started == ["t-0"]
     assert "✗" not in capsys.readouterr().out
+
+
+async def test_run_parallel_counts_a_returned_failure_as_a_failure(capsys):
+    async def worker(t: Fake) -> Result[Fake]:
+        status = Status.FAILED if t.name == "t1" else Status.OK
+        return Result(t, f"{t.name} line", status)
+
+    with pytest.raises(ReconcileError, match=r"1 target\(s\) failed: t1"):
+        await run_parallel(_targets(3), worker)
+    out = capsys.readouterr().out
+    assert "t1 line" in out
+    assert "2 changed" in out
