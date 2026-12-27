@@ -1,7 +1,7 @@
 import environments
 import lib
 import pytest
-from helpers import REPO, _FakeResponse, _FakeResponseWithJson, patch_api
+from helpers import REPO, FakeGitHub, _FakeResponse, _FakeResponseWithJson, patch_api
 from lib import Status
 
 CUSTOM = {"protected_branches": False, "custom_branch_policies": True}
@@ -172,3 +172,12 @@ def test_config_mistakes_are_errors(monkeypatch, tmp_path, text):
     monkeypatch.setattr(lib, "ENVIRONMENTS_FILE", path)
     with pytest.raises(lib.GhError):
         lib.default_environments()
+
+
+async def test_an_environment_name_is_quoted_in_the_url(monkeypatch):
+    github = FakeGitHub(monkeypatch)
+    worker = environments.make_environments_worker(
+        "hugoh", False, {"repo": {"prod/eu": {}}}
+    )
+    await worker(REPO)
+    assert [path for _, path, _ in github.writes] == ["/environments/prod%2Feu"]

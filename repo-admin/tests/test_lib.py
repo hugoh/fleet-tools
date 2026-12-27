@@ -5,9 +5,11 @@ import traceback
 from pathlib import Path
 
 import httpx
+import httpx2
 import lib
 import pytest
 import respx
+from helpers import patch_api
 from lib import API_BASE, GhError, unmatched_include_forks
 
 REPOS_JSON = [
@@ -646,3 +648,50 @@ async def test_default_owner_reuses_the_clients_viewer_request(
 
     assert await viewer() == "authenticated-user"
     assert route.call_count == 1
+
+
+@pytest.mark.parametrize("stdout", ["PORT: 587\n", "PORT: true\n", "PORT:\n", "- a\n"])
+def test_a_variable_that_is_not_text_is_an_error(tmp_path, monkeypatch, stdout):
+    enc = tmp_path / "variables.enc.yaml"
+    enc.write_text("placeholder")
+    monkeypatch.setattr(lib, "VARIABLES_ENC_FILE", enc)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr=""),
+    )
+    with pytest.raises(GhError, match="variables.enc.yaml"):
+        lib.decrypt_variables()
+
+
+def test_workflow_config_names_reads_if_conditions_without_braces():
+    text = """
+jobs:
+  a:
+    if: vars.DEPLOY == 'true'  # not vars.COMMENT
+    steps:
+      - if: >-
+          github.ref == 'x' &&
+          vars.MULTILINE != ''
+        run: echo vars.NOT_AN_EXPRESSION
+"""
+    assert lib.workflow_config_names([text]) == (set(), {"DEPLOY", "MULTILINE"})
+
+
+def test_workflow_config_names_copes_with_a_file_that_is_not_yaml():
+    assert lib.workflow_config_names(["a: [\n${{ vars.A }}"]) == (set(), {"A"})
+
+
+async def test_fetch_workflow_texts_skips_a_file_without_text(monkeypatch):
+    async def fake_api_raw(method, path, **kwargs):
+        names = ("dangling.yml", "ok.yml")
+        return httpx2.Response(200, json=[{"name": n, "type": "file"} for n in names])
+
+    async def fake_file_text(owner, repo, path, *, ref):
+        if path.endswith("dangling.yml"):
+            raise ValueError("no text content")
+        return "on: push"
+
+    patch_api(monkeypatch, fake_api_raw)
+    monkeypatch.setattr(lib, "file_text", fake_file_text)
+    assert await lib.fetch_workflow_texts("hugoh", "r") == ["on: push"]

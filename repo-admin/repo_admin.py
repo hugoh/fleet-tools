@@ -24,8 +24,8 @@ Usage: repo_admin.py <resource> <verb> [repo ...] [--dry-run] [--verbose] [--ski
   watch    sync                 subscribe to every repo so GitHub emails new
                                  issues and PRs
   security sync                 enable free, native GitHub security features
-  sync                          run merge/features/protection/security/pages
-                                 sync, in that order
+  sync                          run merge/features/environments/protection/
+                                 security/pages sync, in that order
   pages    status               list repos with GitHub Pages enabled and
                                  their custom domain, flagging ones missing
                                  from config/pages-domains.yaml
@@ -276,16 +276,37 @@ def make_squash_title_worker(owner: str, dry_run: bool):
     return worker
 
 
+async def _run_pass(
+    args: argparse.Namespace, repos: list[Repo], worker
+) -> tuple[list[RepoResult], bool]:
+    """`(results, ok)` of one of several independent passes: a repo failing in
+    one is reported without keeping the next ones from running. An exhausted
+    rate limit still stops the run.
+    """
+    done: list[RepoResult] = []
+
+    async def recording(repo: Repo) -> RepoResult:
+        result = await worker(repo)
+        done.append(result)
+        return result
+
+    try:
+        results = await run_parallel(
+            repos, recording, verbose=args.verbose, dry_run=args.dry_run
+        )
+    except GhRateLimitError:
+        raise
+    except GhError as exc:
+        print(exc, file=sys.stderr)
+        return done, False
+    return results, True
+
+
 async def _run_worker_sync(args: argparse.Namespace, make_worker) -> int:
     repos = await list_repos_for_args(args)
     owner = await default_owner()
-    await run_parallel(
-        repos,
-        make_worker(owner, args.dry_run),
-        verbose=args.verbose,
-        dry_run=args.dry_run,
-    )
-    return 0
+    _, ok = await _run_pass(args, repos, make_worker(owner, args.dry_run))
+    return 0 if ok else 1
 
 
 async def _merge_settings_sync(args: argparse.Namespace) -> int:
@@ -297,8 +318,8 @@ async def _squash_title_sync(args: argparse.Namespace) -> int:
 
 
 async def cmd_merge_sync(args: argparse.Namespace) -> int:
-    await _merge_settings_sync(args)
-    return await _squash_title_sync(args)
+    settings = await _merge_settings_sync(args)
+    return await _squash_title_sync(args) or settings
 
 
 # ---------------------------------------------------------------------------
@@ -533,53 +554,21 @@ def make_security_features_worker(owner: str, dry_run: bool):
 
 async def cmd_security_sync(args: argparse.Namespace) -> int:
     repos = await list_repos_for_args(args)
-    results = await run_parallel(
-        repos,
-        make_security_features_worker(await default_owner(), args.dry_run),
-        verbose=args.verbose,
-        dry_run=args.dry_run,
-    )
+    worker = make_security_features_worker(await default_owner(), args.dry_run)
+    results, ok = await _run_pass(args, repos, worker)
 
     if args.dry_run:
-        return 0
+        return 0 if ok else 1
 
     unavailable = sorted(r.repo.name for r in results if r.tag == Tag.UNAVAILABLE)
     print()
     print("Summary:")
-    print(
-        f"  Repos with unavailable features (private, needs GitHub Advanced Security): {' '.join(unavailable) or 'none'}"
-    )
-    return 0
+    print(f"  Repos with unavailable features: {' '.join(unavailable) or 'none'}")
+    return 0 if ok else 1
 
 
 def _tagged(results: list[RepoResult], tag: protection.Tag) -> list[str]:
     return sorted(r.repo.name for r in results if r.tag == tag)
-
-
-async def _run_pass(
-    args: argparse.Namespace, repos: list[Repo], worker
-) -> tuple[list[RepoResult], bool]:
-    """`(results, ok)` of one of several independent passes: a repo failing in
-    one is reported without keeping the next ones from running. An exhausted
-    rate limit still stops the run.
-    """
-    done: list[RepoResult] = []
-
-    async def recording(repo: Repo) -> RepoResult:
-        result = await worker(repo)
-        done.append(result)
-        return result
-
-    try:
-        results = await run_parallel(
-            repos, recording, verbose=args.verbose, dry_run=args.dry_run
-        )
-    except GhRateLimitError:
-        raise
-    except GhError as exc:
-        print(exc, file=sys.stderr)
-        return done, False
-    return results, True
 
 
 async def cmd_protection_sync(args: argparse.Namespace) -> int:
@@ -961,8 +950,8 @@ async def cmd_pages_config(args: argparse.Namespace) -> int:
 # dry-run just reports what would be set.
 #
 # A name maps to many repos and a repo can receive many names, so this loops
-# per-name (its own list_repos + run_parallel each) -- the same non-aborting
-# chaining cmd_sync does across sub-commands, so one name's failure doesn't
+# per-name (its own run_parallel, over one shared repo listing) -- the same
+# non-aborting chaining cmd_sync does across sub-commands, so one name's failure doesn't
 # stop the next.
 # ---------------------------------------------------------------------------
 
@@ -1043,24 +1032,34 @@ async def _run_name_sync(
 ) -> int:
     only = set(args.repos)
     skip = as_set(args.skip)
+    plan = {
+        name: [b for b in bindings_for(name, only, skip) if b[0]]
+        for name in sorted(names)
+    }
+    wanted = {
+        repo
+        for name, bindings in plan.items()
+        for target_repos, value, *_ in bindings
+        if args.dry_run or has_value(name, value)
+        for repo in target_repos
+    }
+    listed = await list_repos(owner, only=wanted) if wanted else []
+
     failed = False
-    for name in sorted(names):
-        bindings = bindings_for(name, only, skip)
-        if not any(binding[0] for binding in bindings):
+    for name, bindings in plan.items():
+        if not bindings:
             _echo_name_line(f"== {name} == (no matching repos, skipping)")
             continue
 
         _echo_name_line(f"== {name} ==")
         for target_repos, value, *environment in bindings:
-            if not target_repos:
-                continue
             if not args.dry_run and not has_value(name, value):
                 _echo_name_line(
                     missing_value_error(name, target_repos), file=sys.stderr
                 )
                 failed = True
                 continue
-            repos = await list_repos(owner, only=target_repos)
+            repos = [repo for repo in listed if repo.name in target_repos]
             if not _all_found(name, target_repos, repos):
                 failed = True
             try:
@@ -1252,7 +1251,8 @@ async def cmd_variables_edit(args: argparse.Namespace) -> int:
 # stay separate, like `secrets edit` vs `secrets sync`.
 #
 # A new secret name gets a fresh single binding with the prompted value; an
-# existing name adds the repo to its first binding (sharing that value). A
+# existing name adds the repo to its first binding that isn't limited to an
+# environment (sharing that value). A
 # repo needing its own value for an already-bound name is a `secrets edit`
 # job, not a bootstrap one.
 # ---------------------------------------------------------------------------
@@ -1340,26 +1340,28 @@ def _prompt_missing_values(enc_file, names: set[str], decrypt_fn, prompt) -> lis
 
 def _bootstrap_secret_bindings(names: set[str], repo: str, prompt) -> list[str]:
     """Binds `repo` under each secret name in config/secrets.enc.yaml,
-    prompting (via `prompt`) for the value of any name not there yet, and
-    re-encrypts if anything changed. A name left blank is skipped. Returns the names that gained `repo`.
+    prompting (via `prompt`) for the value of any name without a repo-level one
+    yet, and re-encrypts if anything changed: a value kept for an environment
+    isn't shared. A name left blank is skipped. Returns the names that gained
+    `repo`.
     """
     current = lib.load_secrets() if lib.SECRETS_ENC_FILE.exists() else {}
     merged = {name: [dict(b) for b in bindings] for name, bindings in current.items()}
     added: list[str] = []
     for name in sorted(names):
-        bindings = merged.setdefault(name, [])
+        bindings = merged.get(name, [])
         if any(repo in b["repos"] for b in bindings):
             _echo_name_line(f"  {name}: (already bound to {repo}, skipping)")
             continue
-        if bindings:
-            bindings[0]["repos"] = sorted({*bindings[0]["repos"], repo})
+        shared = next((b for b in bindings if not b.get("environment")), None)
+        if shared:
+            shared["repos"] = sorted({*shared["repos"], repo})
             _echo_name_line(f"  {name}: bound {repo} to the existing value")
         else:
             value = prompt(f"  {name}: ")
             if not value:
-                del merged[name]
                 continue
-            merged[name] = [{"repos": [repo], "value": value}]
+            merged[name] = [*bindings, {"repos": [repo], "value": value}]
         added.append(name)
     if added:
         lib.write_enc_file(lib.SECRETS_ENC_FILE, merged)
@@ -1409,7 +1411,7 @@ async def cmd_config_bootstrap(args: argparse.Namespace) -> int:
 
 
 async def cmd_sync(args: argparse.Namespace) -> int:
-    """Runs merge, protection, security, then pages sync in that order
+    """Runs merge, features, environments, protection, security, then pages sync
     (matching the README's ordering -- merge sync's PR-branch auto-update
     makes protection sync's auto-merge-friendly baseline behave as
     intended). merge sync's squash-title step is split out to run right
@@ -1588,27 +1590,7 @@ def build_parser() -> argparse.ArgumentParser:
     config_bootstrap.set_defaults(func=cmd_config_bootstrap)
 
     activity_parser = resources.add_parser("activity")
-    activity_parser.add_argument(
-        "-w",
-        "--window-months",
-        type=int,
-        default=12,
-        help="how far back to fetch commits, in months (default 12)",
-    )
-    activity_parser.add_argument(
-        "-H",
-        "--half-life-days",
-        type=float,
-        default=30,
-        help="decay half-life for the ranking score, in days (default 30)",
-    )
-    activity_parser.add_argument(
-        "-l",
-        "--limit",
-        type=int,
-        default=20,
-        help="max repos to show per table, 0 for unlimited (default 20)",
-    )
+    activity.add_arguments(activity_parser)
     activity_parser.set_defaults(func=activity.run)
 
     return parser
