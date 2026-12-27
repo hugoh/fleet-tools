@@ -273,11 +273,10 @@ async def test_rendered_workflows_are_valid_yaml(tmp_path: Path) -> None:
         yaml.safe_load(wf.read_text())
 
 
-@pytest.mark.parametrize("private", [False, True])
-async def test_pages_deploy_waits_for_the_gate(tmp_path: Path, private: bool) -> None:
+async def test_pages_deploy_waits_for_the_gate(tmp_path: Path) -> None:
     yaml = pytest.importorskip("yaml")
     target = tmp_path / "widget"
-    await _run(target, pages=True, pages_dir="public", private=private)
+    await _run(target, pages=True, pages_dir="public")
     assert not (target / ".github/workflows/pages.yml").exists()
     doc = yaml.safe_load((target / ".github/workflows/ci.yml").read_text())
     jobs = doc["jobs"]
@@ -481,11 +480,23 @@ async def test_other_ci_checks_every_push(
     assert "if" not in _ci(tmp_path / "widget")["jobs"]["hk"]
 
 
-async def test_private_release_keeps_the_gate(tmp_path: Path) -> None:
+async def test_private_release_waits_for_the_checks_without_a_gate(
+    tmp_path: Path,
+) -> None:
     target = tmp_path / "widget"
     await _run(target, private=True, release=True)
     jobs = _ci(target)["jobs"]
-    assert list(jobs) == ["hk", "ci-gate", "release"]
+    assert list(jobs) == ["hk", "release"]
+    assert jobs["release"]["needs"] == ["hk"]
+
+
+async def test_private_release_and_pages_wait_for_every_check(tmp_path: Path) -> None:
+    target = tmp_path / "widget"
+    await _run(target, private=True, release=True, pages=True)
+    jobs = _ci(target)["jobs"]
+    assert list(jobs) == ["hk", "site", "release", "pages"]
+    assert jobs["release"]["needs"] == ["hk", "site"]
+    assert jobs["pages"]["needs"] == ["hk", "site"]
 
 
 async def test_public_ci_passes_hk_no_inputs(tmp_path: Path) -> None:

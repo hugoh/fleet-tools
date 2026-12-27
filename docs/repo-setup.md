@@ -112,12 +112,19 @@ jobs:
 the `hk / lint` check of a caller job), so adding a new CI job means adding it
 to `ci-gate`'s `needs`, not adding a required check by name.
 
+A private repo has no `ci-gate`: it bills a minute per run, and the Free plan
+can't require it. `release` and `pages` list the checks in their own `needs`. If
+one of those checks can be skipped, as with a path filter, give the job an `if`
+that starts with `!cancelled()` and tests each `needs.<job>.result`. Without it,
+GitHub skips the job too.
+
 To cut a pre-release, run the workflow by hand on any branch with a `version`
 such as `2.0.0-rc.1`. Stable versions can only come from the default branch.
 
 ## Do NOT
 
-- Add a release (or publish/deploy) job that doesn't `needs: ci-gate`, or add
+- In a public repo, add a release (or publish/deploy) job that doesn't
+  `needs: ci-gate`, or add
   a CI job without listing it in `ci-gate`'s `needs`. An unlisted job is
   silently ungated.
 - Put `ci-gate` behind a `uses:` (reusable workflow): its check name must stay
@@ -142,8 +149,9 @@ gh repo create hugoh/my-new-repo --private --source ../my-new-repo --push
 ./repo-admin.sh sync my-new-repo     # merge / protection / security
 ```
 
-Flags: `--private` (fewer Actions minutes: without `--release` or `--pages`
-there is no `ci-gate`, and the push of a merged PR isn't checked again; Renovate
+Flags: `--private` (fewer Actions minutes: no `ci-gate`, as the Free plan can't
+require a check there, so `release` and `pages` need the checks directly; without
+those two, the push of a merged PR isn't checked again; Renovate
 batches updates twice a month and rebases only on conflict), `--release`,
 `--pypi` (implies `--release`; PyPI publish job +
 `package-check`), `--pypi-publish-ref`, `--alls-green-ref`,
