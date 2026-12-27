@@ -212,7 +212,8 @@ async def _sync_settings(
     unavailable = [k for k, v in todo.items() if after.get(k) != v]
     changed = {k: v for k, v in todo.items() if k not in unavailable}
     status = classify_status(at_target=not unavailable, changed=bool(changed))
-    shown = ", ".join(f"{k}={v}" for k, v in (changed or desired).items())
+    actual = {k: after.get(k) for k in desired}
+    shown = ", ".join(f"{k}={v}" for k, v in (changed or actual).items())
     detail = shown or "nothing configured"
     if changed:
         detail = f"{'would set' if dry_run else 'set'}: {detail}"

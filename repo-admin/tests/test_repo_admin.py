@@ -149,6 +149,7 @@ async def test_auto_merge_a_private_repo_cannot_have_is_unavailable(
     result = await worker(PRIVATE_REPO)
     assert result.status == status
     assert result.line.endswith("(unavailable: allow_auto_merge)")
+    assert "allow_auto_merge=True" not in result.line
     assert ("set: delete_branch_on_merge=True" in result.line) is not delete_branch
 
 
