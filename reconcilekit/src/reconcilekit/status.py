@@ -16,7 +16,7 @@ class Status(enum.Enum):
     UNCHANGED = "unchanged"  # full target reached, already was
     LIMITED = "limited"  # best-effort (capped by plan/data) reached, changed this run
     LIMITED_UNCHANGED = "limited_unchanged"  # best-effort reached, already was
-    FAILED = "failed"  # worker raised
+    FAILED = "failed"  # worker raised, or returned this
 
 
 QUIET_STATUSES = (Status.UNCHANGED, Status.LIMITED_UNCHANGED)

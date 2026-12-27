@@ -111,6 +111,9 @@ async def run_parallel[Target: HasName, R: ResultLike](
     tallied on their own line too -- "N changed", or "N would change" when
     `dry_run=True`.
 
+    A worker that returns `Status.FAILED` instead of raising counts as a
+    failure too: its line is printed and the run ends in `error_cls`.
+
     A `fatal` exception (e.g. an exhausted API rate limit, which every
     remaining target would hit too) stops the run instead: targets not yet
     started are skipped, and the first fatal exception is re-raised as-is,
@@ -144,6 +147,8 @@ async def run_parallel[Target: HasName, R: ResultLike](
                     failed_names.append(target.name)
                     print_status(Status.FAILED, f"{target.name}: {exc}")
                 else:
+                    if result.status is Status.FAILED:
+                        failed_names.append(target.name)
                     if not verbose and result.status in QUIET_STATUSES:
                         unchanged_count += 1
                     else:
@@ -161,7 +166,9 @@ async def run_parallel[Target: HasName, R: ResultLike](
     if fatal_errors:
         raise fatal_errors[0]
 
-    changed = sum(1 for r in results if r.status not in QUIET_STATUSES)
+    changed = sum(
+        1 for r in results if r.status not in (*QUIET_STATUSES, Status.FAILED)
+    )
     if changed:
         console.print(
             f"  {changed} {'would change' if dry_run else 'changed'}",
