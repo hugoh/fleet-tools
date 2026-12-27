@@ -469,3 +469,15 @@ async def test_public_ci_passes_hk_no_inputs(tmp_path: Path) -> None:
     target = tmp_path / "widget"
     await _run(target)
     assert "with" not in _ci(target)["jobs"]["hk"]
+
+
+@pytest.mark.parametrize(
+    "command", ["mise run setup", "echo 'a: b' # c", "- x: {y}", 'say "é" && true']
+)
+async def test_any_pre_hk_command_survives_as_yaml(
+    tmp_path: Path, command: str
+) -> None:
+    target = tmp_path / "widget"
+    await _run(target, pre_hk=command, apt_packages="graphviz jq")
+    inputs = _ci(target)["jobs"]["hk"]["with"]
+    assert inputs == {"pre-hk": command, "apt-packages": "graphviz jq"}

@@ -1,7 +1,7 @@
 import environments
 import lib
 import pytest
-from helpers import REPO, _FakeResponse, _FakeResponseWithJson
+from helpers import REPO, _FakeResponse, _FakeResponseWithJson, patch_api
 from lib import Status
 
 CUSTOM = {"protected_branches": False, "custom_branch_policies": True}
@@ -36,7 +36,7 @@ def _worker(monkeypatch, spec, *, live=None, policies=(), reviewers=(), dry_run=
             200, {"deployment_branch_policy": live, "protection_rules": rules}
         )
 
-    monkeypatch.setattr(environments, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     worker = environments.make_environments_worker(
         "hugoh", dry_run, {"repo": {"release": spec}}
     )

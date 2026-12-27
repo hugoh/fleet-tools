@@ -5,8 +5,8 @@ replaced.
 
 from __future__ import annotations
 
-import release_bypass
-from lib import Repo, RepoResult, Status, api_raw, raise_for_error, result_line
+import rulesets
+from lib import Repo, RepoResult, api_raw, raise_for_error, reconcile_writes
 
 TAGS_NAME = "repo-admin: release tags"
 # Major tags such as `v4` move on every release of a GitHub Action.
@@ -15,7 +15,7 @@ MOVABLE_TAGS = ("refs/tags/v[0-9]", "refs/tags/v[0-9][0-9]")
 
 def tag_ruleset() -> dict:
     """Creating a tag stays open: that is how a release is cut."""
-    return release_bypass.ruleset(
+    return rulesets.ruleset(
         TAGS_NAME,
         [{"type": "update"}, {"type": "deletion"}],
         [],
@@ -35,17 +35,17 @@ async def _immutable_releases_enabled(path: str) -> bool:
 
 def make_release_freeze_worker(owner: str, dry_run: bool):
     async def worker(repo: Repo) -> RepoResult:
-        writes = await release_bypass.stale_rulesets(owner, repo, [tag_ruleset()])
+        writes = await rulesets.stale(owner, repo, [tag_ruleset()])
         immutable = f"/repos/{owner}/{repo.name}/immutable-releases"
         if not await _immutable_releases_enabled(immutable):
             writes.append(("PUT", immutable, None))
-        if not writes:
-            status, detail = Status.UNCHANGED, "releases frozen"
-        else:
-            status = Status.OK
-            detail = f"{'would freeze' if dry_run else 'froze'} releases"
-            if not dry_run:
-                await release_bypass.apply(owner, repo, writes, drop_classic=False)
-        return RepoResult(repo, result_line(repo.name, detail, status), status)
+        return await reconcile_writes(
+            repo,
+            writes,
+            dry_run=dry_run,
+            planned="would freeze releases",
+            applied="froze releases",
+            unchanged="releases frozen",
+        )
 
     return worker

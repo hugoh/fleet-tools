@@ -8,14 +8,12 @@ from __future__ import annotations
 from lib import (
     Repo,
     RepoResult,
-    Status,
+    Write,
+    api_json,
     api_raw,
     raise_for_error,
-    result_line,
-    run_reconcile,
+    reconcile_writes,
 )
-
-Write = tuple[str, str, dict | None]
 
 
 def _policy(spec: dict) -> dict | None:
@@ -25,12 +23,6 @@ def _policy(spec: dict) -> dict | None:
     if not protected and not custom:
         return None
     return {"protected_branches": protected, "custom_branch_policies": custom}
-
-
-async def _call(method: str, path: str, body: dict | None = None):
-    response = await api_raw(method, path, json=body)
-    raise_for_error(response)
-    return response
 
 
 def _reviewer_logins(environment: dict) -> set[str]:
@@ -44,7 +36,7 @@ def _reviewer_logins(environment: dict) -> set[str]:
 
 async def _reviewer_settings(logins: list[str]) -> dict:
     """Self-review stays allowed: a sole maintainer approves their own runs."""
-    users = [(await _call("GET", f"/users/{login}")).json() for login in logins]
+    users = [await api_json("GET", f"/users/{login}") for login in logins]
     return {
         "reviewers": [{"type": "User", "id": user["id"]} for user in users],
         "prevent_self_review": False,
@@ -76,7 +68,7 @@ async def _stale(owner: str, repo: str, name: str, spec: dict) -> list[Write]:
             body |= await _reviewer_settings(reviewers)
         writes.append(("PUT", base, body))
     if policy_matches and wanted:
-        entries = (await _call("GET", policies)).json()["branch_policies"]
+        entries = (await api_json("GET", policies))["branch_policies"]
 
     live = {(e.get("type", "branch"), e["name"]): e["id"] for e in entries}
     writes += [
@@ -96,33 +88,19 @@ def make_environments_worker(
     owner: str, dry_run: bool, config: dict[str, dict[str, dict]]
 ):
     async def worker(repo: Repo) -> RepoResult:
-        desired = config[repo.name]
-
-        async def fetch() -> dict[str, list[Write]]:
-            stale = {}
-            for name, spec in sorted(desired.items()):
-                if writes := await _stale(owner, repo.name, name, spec):
-                    stale[name] = writes
-            return stale
-
-        def result(stale: dict, verb: str) -> RepoResult:
-            status = Status.OK if stale else Status.UNCHANGED
-            detail = (
-                f"{verb}: {', '.join(stale)}" if stale else ", ".join(sorted(desired))
-            )
-            return RepoResult(repo, result_line(repo.name, detail, status), status)
-
-        async def apply_result(stale: dict) -> RepoResult:
-            for writes in stale.values():
-                for method, path, body in writes:
-                    await _call(method, path, body)
-            return result(stale, "updated")
-
-        return await run_reconcile(
+        writes: list[Write] = []
+        stale = []
+        for name, spec in sorted(config[repo.name].items()):
+            if needed := await _stale(owner, repo.name, name, spec):
+                stale.append(name)
+                writes += needed
+        return await reconcile_writes(
+            repo,
+            writes,
             dry_run=dry_run,
-            fetch=fetch,
-            plan_result=lambda stale: result(stale, "would update"),
-            apply_result=apply_result,
+            planned=f"would update: {', '.join(stale)}",
+            applied=f"updated: {', '.join(stale)}",
+            unchanged=", ".join(sorted(config[repo.name])),
         )
 
     return worker

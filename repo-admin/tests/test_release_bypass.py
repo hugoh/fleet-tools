@@ -4,7 +4,7 @@ import lib
 import protection
 import pytest
 import release_bypass
-from helpers import REPO, _FakeResponse, _FakeResponseWithJson
+from helpers import REPO, _FakeResponse, _FakeResponseWithJson, patch_api
 from lib import Status
 
 APP_ID = 42
@@ -38,10 +38,6 @@ def _worker(
     async def fake_docs(*a):
         return []
 
-    async def fake_matching(owner, name, default_branch):
-        found = [{**rs, "id": i} for i, rs in stored.items()]
-        return [rs for rs in found if protection._ruleset_contexts(rs)], []
-
     async def fake_api_raw(method, path, **kwargs):
         if method != "GET":
             writes.append(
@@ -57,16 +53,19 @@ def _worker(
             )
         if path.endswith("/rulesets"):
             return _FakeResponseWithJson(
-                200, [{"id": i, "name": rs["name"]} for i, rs in stored.items()]
+                200,
+                [
+                    {"id": i, "name": rs["name"], "enforcement": rs["enforcement"]}
+                    for i, rs in stored.items()
+                ],
             )
-        return _FakeResponseWithJson(200, stored[int(path.rsplit("/", 1)[1])])
+        ruleset_id = int(path.rsplit("/", 1)[1])
+        return _FakeResponseWithJson(200, {**stored[ruleset_id], "id": ruleset_id})
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
     monkeypatch.setattr(protection, "required_checks", lambda docs: list(contexts))
     monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
-    monkeypatch.setattr(protection, "_matching_rulesets", fake_matching)
-    monkeypatch.setattr(protection, "api_raw", fake_api_raw)
-    monkeypatch.setattr(release_bypass, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     worker = protection.make_branch_protection_worker(
         "hugoh",
         dry_run,

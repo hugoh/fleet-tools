@@ -36,10 +36,10 @@ jobs:
 <% if pre_hk or apt_packages %>
     with:
 <% if pre_hk %>
-      pre-hk: << pre_hk >>
+      pre-hk: << pre_hk | yaml_string >>
 <% endif %>
 <% if apt_packages %>
-      apt-packages: << apt_packages >>
+      apt-packages: << apt_packages | yaml_string >>
 <% endif %>
 <% endif %>
 <% if pages %>
@@ -49,7 +49,7 @@ jobs:
     permissions:
       contents: read
     with:
-      path: << pages_dir >>
+      path: << pages_dir | yaml_string >>
 <% endif %>
 <% if release or pages or not private %>
 

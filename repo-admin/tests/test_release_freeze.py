@@ -1,8 +1,7 @@
 import copy
 
-import release_bypass
 import release_freeze
-from helpers import REPO, _FakeResponse, _FakeResponseWithJson
+from helpers import REPO, _FakeResponse, _FakeResponseWithJson, patch_api
 from lib import Status
 
 
@@ -26,8 +25,7 @@ def _worker(monkeypatch, *, dry_run=False, existing=(), immutable=False):
             )
         return _FakeResponseWithJson(200, stored[int(path.rsplit("/", 1)[1])])
 
-    monkeypatch.setattr(release_freeze, "api_raw", fake_api_raw)
-    monkeypatch.setattr(release_bypass, "api_raw", fake_api_raw)
+    patch_api(monkeypatch, fake_api_raw)
     return release_freeze.make_release_freeze_worker("hugoh", dry_run), writes
 
 

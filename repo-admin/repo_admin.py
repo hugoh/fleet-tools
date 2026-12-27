@@ -74,6 +74,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import enum
+import io
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -94,6 +96,7 @@ from lib import (
     Repo,
     RepoResult,
     Status,
+    Write,
     api_json,
     api_raw,
     as_set,
@@ -104,15 +107,16 @@ from lib import (
     default_required_check_ignore,
     list_repos,
     paginated,
-    partition_fields,
     raise_for_error,
+    reconcile_writes,
     result_line,
     run_parallel,
-    run_reconcile,
-    summary_status,
     unavailable_suffix,
 )
 from rich.table import Table
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.tokens import CommentToken
 
 
 class Tag(enum.StrEnum):
@@ -174,89 +178,54 @@ async def cmd_repos_list(args: argparse.Namespace) -> int:
 # plan-gated fields.
 # ---------------------------------------------------------------------------
 
-MERGE_SETTINGS_FIELDS = [
-    "allow_auto_merge",
-    "delete_branch_on_merge",
-    "allow_update_branch",
-]
+MERGE_SETTINGS = {
+    "allow_auto_merge": True,
+    "delete_branch_on_merge": True,
+    "allow_update_branch": True,
+}
 
 
-def _merge_gated_fields(*, is_private: bool) -> list[str]:
-    return ["allow_auto_merge"] if is_private else []
+async def _sync_settings(
+    owner: str,
+    repo: Repo,
+    desired: dict,
+    *,
+    dry_run: bool,
+    current: dict | None = None,
+    gated: frozenset[str] = frozenset(),
+    whole: bool = False,
+) -> RepoResult:
+    """Brings the repo's own settings (`PATCH /repos/{owner}/{repo}`) to
+    `desired`, sending what differs, or all of it if `whole`. GitHub ignores a
+    setting the plan doesn't have: apply reads that from its answer, and a dry
+    run expects it of `gated`. Either way it is reported as unavailable.
+    """
+    path = f"/repos/{owner}/{repo.name}"
+    before = await api_json("GET", path) if current is None else current
+    todo = {k: v for k, v in desired.items() if before.get(k) != v}
+    after = before
+    if todo and dry_run:
+        after = before | {k: v for k, v in todo.items() if k not in gated}
+    elif todo:
+        after = await api_json("PATCH", path, json=desired if whole else todo)
 
-
-async def _merge_settings(owner: str, name: str) -> dict:
-    data = await api_json("GET", f"/repos/{owner}/{name}")
-    return {field: data[field] for field in MERGE_SETTINGS_FIELDS}
-
-
-def merge_settings_at_target(settings: dict) -> bool:
-    return all(settings[field] for field in MERGE_SETTINGS_FIELDS)
-
-
-def merge_settings_summarize(current: dict, *, is_private: bool = False) -> dict:
-    gated = set(_merge_gated_fields(is_private=is_private))
-    return partition_fields(
-        {
-            field: (bool(current[field]), field not in gated)
-            for field in MERGE_SETTINGS_FIELDS
-        }
-    )
-
-
-def merge_settings_dry_run_line(
-    name: str, current: dict, status: Status, *, is_private: bool = False
-) -> str:
-    summary = merge_settings_summarize(current, is_private=is_private)
-    would_enable, unavailable = summary["would_enable"], summary["unavailable"]
-    detail = (
-        str(current) if not would_enable else f"would enable: {', '.join(would_enable)}"
-    )
-    return result_line(name, detail + unavailable_suffix(unavailable), status)
-
-
-def merge_settings_apply_line(
-    name: str, before: dict, after: dict, status: Status
-) -> str:
-    detail = str(after) if before == after else f"{before} -> {after}"
-    return result_line(name, detail, status)
+    unavailable = [k for k, v in todo.items() if after.get(k) != v]
+    changed = {k: v for k, v in todo.items() if k not in unavailable}
+    status = classify_status(at_target=not unavailable, changed=bool(changed))
+    actual = {k: after.get(k) for k in desired}
+    shown = ", ".join(f"{k}={v}" for k, v in (changed or actual).items())
+    detail = shown or "nothing configured"
+    if changed:
+        detail = f"{'would set' if dry_run else 'set'}: {detail}"
+    detail += unavailable_suffix(unavailable)
+    return RepoResult(repo, result_line(repo.name, detail, status), status)
 
 
 def make_merge_settings_worker(owner: str, dry_run: bool):
     async def worker(repo: Repo) -> RepoResult:
-        def plan_result(current: dict) -> RepoResult:
-            status = summary_status(
-                merge_settings_summarize(current, is_private=repo.is_private)
-            )
-            return RepoResult(
-                repo,
-                merge_settings_dry_run_line(
-                    repo.name, current, status, is_private=repo.is_private
-                ),
-                status,
-            )
-
-        async def apply_result(before: dict) -> RepoResult:
-            await api_json(
-                "PATCH",
-                f"/repos/{owner}/{repo.name}",
-                json={field: True for field in MERGE_SETTINGS_FIELDS},
-            )
-            after = await _merge_settings(owner, repo.name)
-            status = classify_status(
-                at_target=merge_settings_at_target(after), changed=before != after
-            )
-            return RepoResult(
-                repo,
-                merge_settings_apply_line(repo.name, before, after, status),
-                status,
-            )
-
-        return await run_reconcile(
-            dry_run=dry_run,
-            fetch=lambda: _merge_settings(owner, repo.name),
-            plan_result=plan_result,
-            apply_result=apply_result,
+        gated = frozenset({"allow_auto_merge"} if repo.is_private else ())
+        return await _sync_settings(
+            owner, repo, MERGE_SETTINGS, dry_run=dry_run, gated=gated
         )
 
     return worker
@@ -293,112 +262,15 @@ def _has_semantic_pr_check(contexts: list[str]) -> bool:
     return any(c == "semantic-pr" or c.startswith("semantic-pr / ") for c in contexts)
 
 
-def squash_title_at_target(current: dict) -> bool:
-    return all(current.get(key) == value for key, value in SQUASH_MERGE_TARGET.items())
-
-
-def squash_title_line(
-    name: str, before: dict, after: dict | None, status: Status, *, applies: bool
-) -> str:
-    if not applies:
-        return result_line(name, "semantic-pr not a required check", status)
-    if after is None:
-        detail = (
-            str(before)
-            if squash_title_at_target(before)
-            else "would set: "
-            + ", ".join(f"{k}={v}" for k, v in SQUASH_MERGE_TARGET.items())
-        )
-    else:
-        detail = str(after) if before == after else f"{before} -> {after}"
-    return result_line(name, detail, status)
-
-
-async def _squash_settings(owner: str, name: str) -> dict:
-    data = await api_json("GET", f"/repos/{owner}/{name}")
-    return {key: data.get(key) for key in SQUASH_MERGE_TARGET}
-
-
-async def _semantic_pr_required(owner: str, name: str, default_branch: str) -> bool:
-    response = await api_raw(
-        "GET", f"/repos/{owner}/{name}/branches/{default_branch}/protection"
-    )
-    if response.status_code in (403, 404):
-        classic = None
-    elif response.is_success:
-        classic = response.json()
-    else:
-        raise_for_error(response)
-    repo_rulesets, org_rulesets = await protection._matching_rulesets(
-        owner, name, default_branch
-    )
-    contexts = protection.ChecksTarget(
-        classic=classic, repo_rulesets=repo_rulesets, org_rulesets=org_rulesets
-    ).current_contexts()
-    return _has_semantic_pr_check(contexts)
-
-
-@dataclass
-class _SquashTitleState:
-    current: dict
-    applies: bool
-
-
 def make_squash_title_worker(owner: str, dry_run: bool):
     async def worker(repo: Repo) -> RepoResult:
-        async def fetch() -> _SquashTitleState:
-            current, applies = await asyncio.gather(
-                _squash_settings(owner, repo.name),
-                _semantic_pr_required(owner, repo.name, repo.default_branch),
-            )
-            return _SquashTitleState(current, applies)
-
-        def quiet(state: _SquashTitleState) -> bool:
-            return not state.applies or squash_title_at_target(state.current)
-
-        def plan_result(state: _SquashTitleState) -> RepoResult:
-            status = Status.UNCHANGED if quiet(state) else Status.OK
-            return RepoResult(
-                repo,
-                squash_title_line(
-                    repo.name, state.current, None, status, applies=state.applies
-                ),
-                status,
-            )
-
-        async def apply_result(state: _SquashTitleState) -> RepoResult:
-            if quiet(state):
-                return RepoResult(
-                    repo,
-                    squash_title_line(
-                        repo.name,
-                        state.current,
-                        state.current,
-                        Status.UNCHANGED,
-                        applies=state.applies,
-                    ),
-                    Status.UNCHANGED,
-                )
-            await api_json(
-                "PATCH", f"/repos/{owner}/{repo.name}", json=dict(SQUASH_MERGE_TARGET)
-            )
-            after = await _squash_settings(owner, repo.name)
-            status = classify_status(
-                at_target=squash_title_at_target(after), changed=state.current != after
-            )
-            return RepoResult(
-                repo,
-                squash_title_line(
-                    repo.name, state.current, after, status, applies=True
-                ),
-                status,
-            )
-
-        return await run_reconcile(
-            dry_run=dry_run,
-            fetch=fetch,
-            plan_result=plan_result,
-            apply_result=apply_result,
+        if not _has_semantic_pr_check(await protection.required_contexts(owner, repo)):
+            status = Status.UNCHANGED
+            line = result_line(repo.name, "semantic-pr not a required check", status)
+            return RepoResult(repo, line, status)
+        # GitHub only takes the title and the message together.
+        return await _sync_settings(
+            owner, repo, SQUASH_MERGE_TARGET, dry_run=dry_run, whole=True
         )
 
     return worker
@@ -439,55 +311,16 @@ async def cmd_merge_sync(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
-async def _repo_features(owner: str, name: str) -> dict[str, bool]:
-    data = await api_json("GET", f"/repos/{owner}/{name}")
-    return {key: data[f"has_{key}"] for key in lib.FEATURE_KEYS}
-
-
 def make_features_worker(owner: str, dry_run: bool):
     async def worker(repo: Repo) -> RepoResult:
-        desired = lib.repo_features(repo.name)
-
-        def drift(current: dict) -> dict[str, bool]:
-            return {k: v for k, v in desired.items() if current[k] != v}
-
-        def plan_result(current: dict) -> RepoResult:
-            todo = drift(current)
-            status = classify_status(at_target=True, changed=bool(todo))
-            detail = (
-                "would set: " + ", ".join(f"{k}={v}" for k, v in todo.items())
-                if todo
-                else str(current)
-            )
-            return RepoResult(repo, result_line(repo.name, detail, status), status)
-
-        async def apply_result(before: dict) -> RepoResult:
-            todo = drift(before)
-            if not todo:
-                status = classify_status(at_target=True, changed=False)
-                return RepoResult(
-                    repo, result_line(repo.name, str(before), status), status
-                )
-            await api_json(
-                "PATCH",
-                f"/repos/{owner}/{repo.name}",
-                json={f"has_{k}": v for k, v in todo.items()},
-            )
-            after = await _repo_features(owner, repo.name)
-            status = classify_status(at_target=not drift(after), changed=True)
-            detail = str(after) if before == after else f"{before} -> {after}"
-            return RepoResult(repo, result_line(repo.name, detail, status), status)
-
-        async def fetch() -> dict[str, bool]:
-            if all(key in repo.features for key in lib.FEATURE_KEYS):
-                return {key: repo.features[key] for key in lib.FEATURE_KEYS}
-            return await _repo_features(owner, repo.name)
-
-        return await run_reconcile(
+        desired = {f"has_{k}": v for k, v in lib.repo_features(repo.name).items()}
+        listed = {f"has_{k}": v for k, v in repo.features.items()}
+        return await _sync_settings(
+            owner,
+            repo,
+            desired,
             dry_run=dry_run,
-            fetch=fetch,
-            plan_result=plan_result,
-            apply_result=apply_result,
+            current=listed if desired.keys() <= listed.keys() else None,
         )
 
     return worker
@@ -550,19 +383,16 @@ async def _watched_repos() -> set[str]:
 def make_watch_worker(owner: str, dry_run: bool, watched: set[str]):
     async def worker(repo: Repo) -> RepoResult:
         watching = f"{owner}/{repo.name}".lower() in watched
-        status = classify_status(at_target=True, changed=not watching)
-        if watching:
-            detail = "watching"
-        elif dry_run:
-            detail = "would watch"
-        else:
-            await api_json(
-                "PUT",
-                f"/repos/{owner}/{repo.name}/subscription",
-                json={"subscribed": True, "ignored": False},
-            )
-            detail = "not watching -> watching"
-        return RepoResult(repo, result_line(repo.name, detail, status), status)
+        path = f"/repos/{owner}/{repo.name}/subscription"
+        body = {"subscribed": True, "ignored": False}
+        return await reconcile_writes(
+            repo,
+            [] if watching else [("PUT", path, body)],
+            dry_run=dry_run,
+            planned="would watch",
+            applied="not watching -> watching",
+            unchanged="watching",
+        )
 
     return worker
 
@@ -599,169 +429,104 @@ async def _watch_sync(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
-def security_summarize(
-    repo_json: dict,
-    *,
-    vuln_alerts_enabled: bool,
-    pvr_json: dict | None,
-    codeql_json: dict | None,
-) -> dict:
-    sec = repo_json.get("security_and_analysis") or {}
-    features = {
-        "vuln_alerts": (vuln_alerts_enabled, True),
-        "dependabot_updates_off": (
-            (sec.get("dependabot_security_updates") or {}).get("status") != "enabled",
-            True,
+@dataclass
+class _Feature:
+    name: str
+    enabled: bool
+    write: Write
+    available: bool = True
+    # Statuses that mean the plan or the repo doesn't have the feature.
+    refusals: tuple[int, ...] = ()
+
+
+async def _get_unless(path: str, *absent: int) -> dict | None:
+    """The JSON at `path`, or None if GitHub answers with one of `absent`."""
+    response = await api_raw("GET", path)
+    if response.status_code in absent:
+        return None
+    raise_for_error(response)
+    return response.json() if response.content else {}
+
+
+async def _security_features(owner: str, repo: Repo) -> list[_Feature]:
+    path = f"/repos/{owner}/{repo.name}"
+    details = await api_json("GET", path)
+    alerts = await _get_unless(f"{path}/vulnerability-alerts", 404)
+    reporting = await _get_unless(f"{path}/private-vulnerability-reporting", 404)
+    scanning = await _get_unless(f"{path}/code-scanning/default-setup", 403, 404)
+    analysis = details.get("security_and_analysis") or {}
+
+    def analysis_feature(name: str, key: str) -> _Feature:
+        body = {"security_and_analysis": {key: {"status": "enabled"}}}
+        return _Feature(
+            name,
+            enabled=(analysis.get(key) or {}).get("status") == "enabled",
+            write=("PATCH", path, body),
+            available=analysis.get(key) is not None,
+            refusals=(422,),
+        )
+
+    updates = analysis.get("dependabot_security_updates") or {}
+    return [
+        _Feature(
+            "vuln_alerts",
+            enabled=alerts is not None,
+            write=("PUT", f"{path}/vulnerability-alerts", None),
         ),
-        "secret_scanning": (
-            (sec.get("secret_scanning") or {}).get("status") == "enabled",
-            sec.get("secret_scanning") is not None,
+        _Feature(
+            "dependabot_updates_off",
+            enabled=updates.get("status") != "enabled",
+            write=("DELETE", f"{path}/automated-security-fixes", None),
         ),
-        "push_protection": (
-            (sec.get("secret_scanning_push_protection") or {}).get("status")
-            == "enabled",
-            sec.get("secret_scanning_push_protection") is not None,
+        analysis_feature("secret_scanning", "secret_scanning"),
+        analysis_feature("push_protection", "secret_scanning_push_protection"),
+        _Feature(
+            "private_vuln_reporting",
+            enabled=(reporting or {}).get("enabled") is True,
+            write=("PUT", f"{path}/private-vulnerability-reporting", None),
+            available=reporting is not None,
+            refusals=(404,),
         ),
-        "private_vuln_reporting": (
-            (pvr_json or {}).get("enabled") is True,
-            pvr_json is not None,
+        _Feature(
+            "code_scanning",
+            enabled=(scanning or {}).get("state") == "configured",
+            write=(
+                "PATCH",
+                f"{path}/code-scanning/default-setup",
+                {"state": "configured"},
+            ),
+            available=scanning is not None,
+            # 422: no language in the repo that CodeQL supports.
+            refusals=(403, 404, 422),
         ),
-        "code_scanning": (
-            (codeql_json or {}).get("state") == "configured",
-            codeql_json is not None,
-        ),
-    }
-    return partition_fields(features)
-
-
-def security_dry_run_line(name: str, summary: dict, status: Status) -> str:
-    would_enable, unavailable = summary["would_enable"], summary["unavailable"]
-    detail = (
-        "enabled" if not would_enable else f"would enable: {', '.join(would_enable)}"
-    )
-    return result_line(name, detail + unavailable_suffix(unavailable), status)
-
-
-async def _fetch_security_state(
-    owner: str, name: str
-) -> tuple[dict, bool, dict | None, dict | None]:
-    repo_json = await api_json("GET", f"/repos/{owner}/{name}")
-
-    # 204 = enabled, 404 = disabled -- GitHub's documented shape for this
-    # endpoint, not an error either way.
-    vuln_response = await api_raw("GET", f"/repos/{owner}/{name}/vulnerability-alerts")
-    if vuln_response.status_code not in (204, 404):
-        raise_for_error(vuln_response)
-    vuln_alerts_enabled = vuln_response.status_code == 204
-
-    # 200 = available (body has "enabled"), 404 = not available on this plan.
-    pvr_response = await api_raw(
-        "GET", f"/repos/{owner}/{name}/private-vulnerability-reporting"
-    )
-    if pvr_response.status_code not in (200, 404):
-        raise_for_error(pvr_response)
-    pvr_json = pvr_response.json() if pvr_response.status_code == 200 else None
-
-    # 200 = available (body has "state"), 404/403 = not available on this
-    # plan or repo (no Advanced Security, GHES, or no supported language).
-    codeql_response = await api_raw(
-        "GET", f"/repos/{owner}/{name}/code-scanning/default-setup"
-    )
-    if codeql_response.status_code not in (200, 403, 404):
-        raise_for_error(codeql_response)
-    codeql_json = codeql_response.json() if codeql_response.status_code == 200 else None
-
-    return repo_json, vuln_alerts_enabled, pvr_json, codeql_json
+    ]
 
 
 def make_security_features_worker(owner: str, dry_run: bool):
     async def worker(repo: Repo) -> RepoResult:
-        async def fetch() -> dict:
-            (
-                repo_json,
-                vuln_alerts_enabled,
-                pvr_json,
-                codeql_json,
-            ) = await _fetch_security_state(owner, repo.name)
-            return security_summarize(
-                repo_json,
-                vuln_alerts_enabled=vuln_alerts_enabled,
-                pvr_json=pvr_json,
-                codeql_json=codeql_json,
-            )
+        features = await _security_features(owner, repo)
+        unavailable = [f.name for f in features if not f.available]
+        enabled = []
+        for feature in features:
+            if feature.enabled or not feature.available:
+                continue
+            if not dry_run:
+                method, path, body = feature.write
+                response = await api_raw(method, path, json=body)
+                if response.status_code in feature.refusals:
+                    unavailable.append(feature.name)
+                    continue
+                raise_for_error(response)
+            enabled.append(feature.name)
 
-        def plan_result(before_summary: dict) -> RepoResult:
-            status = summary_status(before_summary)
-            return RepoResult(
-                repo, security_dry_run_line(repo.name, before_summary, status), status
-            )
-
-        async def apply_result(before_summary: dict) -> RepoResult:
-            await api_json("PUT", f"/repos/{owner}/{repo.name}/vulnerability-alerts")
-
-            unavailable = []
-
-            # 422 = one or more of these fields isn't available on this plan
-            # (GitHub Advanced Security is required for private repos).
-            security_response = await api_raw(
-                "PATCH",
-                f"/repos/{owner}/{repo.name}",
-                json={
-                    "security_and_analysis": {
-                        "secret_scanning": {"status": "enabled"},
-                        "secret_scanning_push_protection": {"status": "enabled"},
-                    }
-                },
-            )
-            if security_response.status_code == 422:
-                unavailable.append("secret scanning")
-            else:
-                raise_for_error(security_response)
-
-            # 204 = disabled; 404 = alerts are off, so security updates are too.
-            dependabot_response = await api_raw(
-                "DELETE", f"/repos/{owner}/{repo.name}/automated-security-fixes"
-            )
-            if dependabot_response.status_code != 404:
-                raise_for_error(dependabot_response)
-
-            # 404 = not available on this plan.
-            pvr_response = await api_raw(
-                "PUT", f"/repos/{owner}/{repo.name}/private-vulnerability-reporting"
-            )
-            if pvr_response.status_code == 404:
-                unavailable.append("private vulnerability reporting")
-            else:
-                raise_for_error(pvr_response)
-
-            # 403/404 = not available on this plan or repo; 422 = no
-            # CodeQL-supported language detected in the repo.
-            codeql_response = await api_raw(
-                "PATCH",
-                f"/repos/{owner}/{repo.name}/code-scanning/default-setup",
-                json={"state": "configured"},
-            )
-            if codeql_response.status_code in (403, 404, 422):
-                unavailable.append("code scanning")
-            else:
-                raise_for_error(codeql_response)
-
-            status = classify_status(
-                at_target=not unavailable,
-                changed=bool(before_summary["would_enable"]),
-            )
-            detail = "enabled" + unavailable_suffix(unavailable)
-            tag = Tag.UNAVAILABLE if unavailable else None
-            return RepoResult(
-                repo, result_line(repo.name, detail, status), status, tag=tag
-            )
-
-        return await run_reconcile(
-            dry_run=dry_run,
-            fetch=fetch,
-            plan_result=plan_result,
-            apply_result=apply_result,
-        )
+        status = classify_status(at_target=not unavailable, changed=bool(enabled))
+        detail = "enabled"
+        if enabled:
+            verb = "would enable" if dry_run else "enabled"
+            detail = f"{verb}: {', '.join(enabled)}"
+        line = result_line(repo.name, detail + unavailable_suffix(unavailable), status)
+        tag = Tag.UNAVAILABLE if unavailable else None
+        return RepoResult(repo, line, status, tag=tag)
 
     return worker
 
@@ -900,79 +665,8 @@ async def cmd_protection_sync(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
-async def _pages_config(owner: str, name: str) -> dict:
-    config = await _fetch_pages_config(owner, name)
-    if config is None:
-        raise GhError(
-            f"Pages is not enabled on {owner}/{name} "
-            "(it is mapped in config/pages-domains.yaml)",
-            status_code=404,
-        )
-    return config
-
-
-def pages_domain_https_ready(pages_json: dict) -> bool:
-    return (pages_json.get("https_certificate") or {}).get("state") == "approved"
-
-
-def pages_domain_up_to_date(pages_json: dict, domain: str) -> bool:
-    return (
-        pages_json.get("cname") == domain and pages_json.get("https_enforced") is True
-    )
-
-
-def pages_homepage_url(domain: str) -> str:
-    return f"https://{domain}"
-
-
-def pages_domain_dry_run_line(
-    name: str,
-    pages_json: dict,
-    domain: str,
-    status: Status,
-    homepage_ok: bool = True,
-) -> str:
-    cname_ok = pages_json.get("cname") == domain
-    https_ok = pages_json.get("https_enforced") is True
-    if cname_ok and https_ok:
-        detail = f"cname={domain}, https enforced"
-    elif not cname_ok:
-        detail = f"would set cname -> {domain}"
-    elif pages_domain_https_ready(pages_json):
-        detail = f"cname={domain}; would enable https_enforced"
-    else:
-        detail = f"cname={domain}; https cert pending"
-    if not homepage_ok:
-        detail += f"; would set homepage -> {pages_homepage_url(domain)}"
-    return result_line(name, detail, status)
-
-
-def pages_domain_apply_line(
-    name: str,
-    before: dict,
-    after: dict,
-    domain: str,
-    status: Status,
-    homepage_changed: bool = False,
-    enabled: bool = False,
-) -> str:
-    cname_changed = before.get("cname") != after.get("cname")
-    https_changed = before.get("https_enforced") != after.get("https_enforced")
-    if not (cname_changed or https_changed or homepage_changed or enabled):
-        detail = (
-            f"cname={domain}, https enforced"
-            if after.get("https_enforced")
-            else f"cname={domain}; https cert pending"
-        )
-        return result_line(name, detail, status)
-    parts = ["enabled Pages (workflow)"] if enabled else []
-    if cname_changed:
-        parts.append(f"cname -> {domain}")
-    if https_changed:
-        parts.append("https_enforced -> true")
-    if homepage_changed:
-        parts.append(f"homepage -> {pages_homepage_url(domain)}")
-    return result_line(name, ", ".join(parts), status)
+async def _fetch_pages_config(owner: str, name: str) -> dict | None:
+    return await _get_unless(f"/repos/{owner}/{name}/pages", 404)
 
 
 def make_pages_domain_worker(
@@ -980,99 +674,49 @@ def make_pages_domain_worker(
 ):
     async def worker(repo: Repo) -> RepoResult:
         domain = domains[repo.name]
-        homepage_ok = repo.homepage == pages_homepage_url(domain)
+        path = f"/repos/{owner}/{repo.name}"
+        current = await _fetch_pages_config(owner, repo.name)
+        writes: list[Write] = []
+        changes = []
 
-        async def fetch() -> dict | None:
-            try:
-                return await _pages_config(owner, repo.name)
-            except GhError as exc:
-                if enable and exc.status_code == 404:
-                    return None
-                raise
+        def change(what: str, method: str, path: str, body: dict) -> None:
+            changes.append(what)
+            writes.append((method, path, body))
 
-        def plan_result(current: dict | None) -> RepoResult:
-            if current is None:
-                detail = f"would enable Pages (workflow), set cname -> {domain}"
-                return RepoResult(
-                    repo,
-                    result_line(repo.name, detail, Status.LIMITED),
-                    Status.LIMITED,
+        if current is None:
+            if not enable:
+                raise GhError(
+                    f"Pages is not enabled on {owner}/{repo.name} "
+                    "(it is mapped in config/pages-domains.yaml)",
+                    status_code=404,
                 )
-            would_change = (
-                current.get("cname") != domain
-                or not homepage_ok
-                or (
-                    pages_domain_https_ready(current)
-                    and current.get("https_enforced") is not True
-                )
-            )
-            status = classify_status(
-                at_target=pages_domain_up_to_date(current, domain) and homepage_ok,
-                changed=would_change,
-            )
-            return RepoResult(
-                repo,
-                pages_domain_dry_run_line(
-                    repo.name, current, domain, status, homepage_ok
-                ),
-                status,
-            )
+            current = {}
+            body = {"build_type": "workflow"}
+            change("Pages -> built by a workflow", "POST", f"{path}/pages", body)
 
-        async def apply_result(before: dict | None) -> RepoResult:
-            enabled = before is None
-            if before is None:
-                await api_json(
-                    "POST",
-                    f"/repos/{owner}/{repo.name}/pages",
-                    json={"build_type": "workflow"},
-                )
-                before = await _pages_config(owner, repo.name)
+        certificate = (current.get("https_certificate") or {}).get("state")
+        https = current.get("https_enforced") is True
+        if current.get("cname") != domain:
+            https = False
+            change(f"cname -> {domain}", "PUT", f"{path}/pages", {"cname": domain})
+        elif not https and certificate == "approved":
+            https = True
+            body = {"https_enforced": True}
+            change("https_enforced -> true", "PUT", f"{path}/pages", body)
+        homepage = f"https://{domain}"
+        if repo.homepage != homepage:
+            change(f"homepage -> {homepage}", "PATCH", path, {"homepage": homepage})
 
-            payload: dict = {}
-            if before.get("cname") != domain:
-                payload["cname"] = domain
-            elif (
-                pages_domain_https_ready(before)
-                and before.get("https_enforced") is not True
-            ):
-                payload["https_enforced"] = True
-
-            if payload:
-                await api_json("PUT", f"/repos/{owner}/{repo.name}/pages", json=payload)
-                after = await _pages_config(owner, repo.name)
-            else:
-                after = before
-
-            if not homepage_ok:
-                await api_json(
-                    "PATCH",
-                    f"/repos/{owner}/{repo.name}",
-                    json={"homepage": pages_homepage_url(domain)},
-                )
-
-            status = classify_status(
-                at_target=pages_domain_up_to_date(after, domain),
-                changed=enabled or before != after or not homepage_ok,
-            )
-            return RepoResult(
-                repo,
-                pages_domain_apply_line(
-                    repo.name,
-                    before,
-                    after,
-                    domain,
-                    status,
-                    homepage_changed=not homepage_ok,
-                    enabled=enabled,
-                ),
-                status,
-            )
-
-        return await run_reconcile(
+        pending = "" if https else "; https cert pending"
+        what = ", ".join(changes) + pending
+        return await reconcile_writes(
+            repo,
+            writes,
             dry_run=dry_run,
-            fetch=fetch,
-            plan_result=plan_result,
-            apply_result=apply_result,
+            planned=f"would set {what}",
+            applied=f"set {what}",
+            unchanged=f"cname={domain}{pending or ', https enforced'}",
+            at_target=https,
         )
 
     return worker
@@ -1120,53 +764,32 @@ async def cmd_pages_sync(args: argparse.Namespace) -> int:
 
 def make_pages_disable_worker(owner: str, dry_run: bool):
     async def worker(repo: Repo) -> RepoResult:
-        async def apply_result(current: dict | None) -> RepoResult:
-            if current is not None:
-                await api_json("DELETE", f"/repos/{owner}/{repo.name}/pages")
-            return _pages_disable_result(repo, current)
-
-        return await run_reconcile(
+        current = await _fetch_pages_config(owner, repo.name)
+        path = f"/repos/{owner}/{repo.name}/pages"
+        cname = (current or {}).get("cname")
+        return await reconcile_writes(
+            repo,
+            [] if current is None else [("DELETE", path, None)],
             dry_run=dry_run,
-            fetch=lambda: _fetch_pages_config(owner, repo.name),
-            plan_result=lambda current: _pages_disable_result(
-                repo, current, planned=True
-            ),
-            apply_result=apply_result,
+            planned=f"would disable Pages (cname={cname})",
+            applied=f"disabled Pages (cname={cname})",
+            unchanged="Pages already disabled",
         )
 
     return worker
 
 
-def _pages_disable_result(
-    repo: Repo, current: dict | None, planned: bool = False
-) -> RepoResult:
-    if current is None:
-        return RepoResult(
-            repo,
-            result_line(repo.name, "Pages already disabled", Status.UNCHANGED),
-            Status.UNCHANGED,
-        )
-    verb = "would disable" if planned else "disabled"
-    detail = f"{verb} Pages (cname={current.get('cname')})"
-    return RepoResult(repo, result_line(repo.name, detail, Status.OK), Status.OK)
-
-
 def make_pages_unset_url_worker(owner: str, dry_run: bool):
     async def worker(repo: Repo) -> RepoResult:
-        if not repo.homepage:
-            return RepoResult(
-                repo,
-                result_line(repo.name, "no homepage set", Status.UNCHANGED),
-                Status.UNCHANGED,
-            )
-        if dry_run:
-            detail = f"would clear homepage {repo.homepage}"
-        else:
-            await api_json(
-                "PATCH", f"/repos/{owner}/{repo.name}", json={"homepage": ""}
-            )
-            detail = f"cleared homepage {repo.homepage}"
-        return RepoResult(repo, result_line(repo.name, detail, Status.OK), Status.OK)
+        path = f"/repos/{owner}/{repo.name}"
+        return await reconcile_writes(
+            repo,
+            [("PATCH", path, {"homepage": ""})] if repo.homepage else [],
+            dry_run=dry_run,
+            planned=f"would clear homepage {repo.homepage}",
+            applied=f"cleared homepage {repo.homepage}",
+            unchanged="no homepage set",
+        )
 
     return worker
 
@@ -1214,14 +837,6 @@ async def cmd_pages_unset_url(args: argparse.Namespace) -> int:
 # domain (if any) they're currently serving -- lets config/pages-domains.yaml
 # be checked for repos that have Pages on but aren't mapped yet.
 # ---------------------------------------------------------------------------
-
-
-async def _fetch_pages_config(owner: str, name: str) -> dict | None:
-    response = await api_raw("GET", f"/repos/{owner}/{name}/pages")
-    if response.status_code == 404:
-        return None
-    raise_for_error(response)
-    return response.json()
 
 
 async def _pages_enabled_repos(repos: list[Repo]) -> list[tuple[Repo, dict]]:
@@ -1651,20 +1266,55 @@ CONFIG_MAP_HEADER = (
 
 def _add_repo_to_config_map(path, names: set[str], repo: str) -> list[str]:
     """Ensures every name in `path`'s `name -> {repos: [...]}` map lists
-    `repo`, writing the file back only if anything changed. Returns the
-    names whose repo list gained `repo`.
+    `repo`, writing the file back only if anything changed. Comments and layout
+    are kept. Returns the names whose repo list gained `repo`.
     """
-    raw = (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
+    text = path.read_text() if path.exists() else CONFIG_MAP_HEADER
+    editor = YAML()
+    editor.preserve_quotes = True
+    editor.width = sys.maxsize
+    nested = re.search(r"^( *)repos:[^\S\n]*\n\1( *)- ", text, re.MULTILINE)
+    offset = len(nested[2]) if nested else 2
+    editor.indent(mapping=2, sequence=offset + 2, offset=offset)
+
+    data = editor.load(text)
+    if data is None:  # only comments, which would be lost with it
+        data, prefix = CommentedMap(), text
+    else:
+        prefix = ""
     added: list[str] = []
     for name in sorted(names):
-        repos = raw.setdefault(name, {}).setdefault("repos", [])
+        if data.get(name) is None:
+            data[name] = CommentedMap()
+        if data[name].get("repos") is None:
+            data[name]["repos"] = CommentedSeq()
+        repos = data[name]["repos"]
         if repo not in repos:
-            repos.append(repo)
-            repos.sort()
+            _append(repos, repo)
             added.append(name)
     if added:
-        path.write_text(CONFIG_MAP_HEADER + yaml.safe_dump(raw, sort_keys=True))
+        out = io.StringIO()
+        editor.dump(data, out)
+        path.write_text(prefix + out.getvalue())
     return added
+
+
+def _append(items: CommentedSeq, value: str) -> None:
+    """Appends, keeping below the list any comment that was there: ruamel ties
+    it to the last item, so it would end up in the middle.
+    """
+    last = len(items) - 1
+    items.append(value)
+    token = (items.ca.items.get(last) or [None])[0]
+    if token is None:
+        return
+    same_line, newline, below = token.value.partition("\n")
+    if below:
+        token.value = same_line + newline
+        moved = CommentToken("\n" + below, token.start_mark, None)
+        items.ca.items[last + 1] = [moved, None, None, None]
+        if not same_line:
+            del items.ca.items[last]
 
 
 def _prompt_missing_values(enc_file, names: set[str], decrypt_fn, prompt) -> list[str]:
@@ -1691,7 +1341,7 @@ def _prompt_missing_values(enc_file, names: set[str], decrypt_fn, prompt) -> lis
 def _bootstrap_secret_bindings(names: set[str], repo: str, prompt) -> list[str]:
     """Binds `repo` under each secret name in config/secrets.enc.yaml,
     prompting (via `prompt`) for the value of any name not there yet, and
-    re-encrypts if anything changed. Returns the names that gained `repo`.
+    re-encrypts if anything changed. A name left blank is skipped. Returns the names that gained `repo`.
     """
     current = lib.load_secrets() if lib.SECRETS_ENC_FILE.exists() else {}
     merged = {name: [dict(b) for b in bindings] for name, bindings in current.items()}
@@ -1705,7 +1355,11 @@ def _bootstrap_secret_bindings(names: set[str], repo: str, prompt) -> list[str]:
             bindings[0]["repos"] = sorted({*bindings[0]["repos"], repo})
             _echo_name_line(f"  {name}: bound {repo} to the existing value")
         else:
-            merged[name] = [{"repos": [repo], "value": prompt(f"  {name}: ")}]
+            value = prompt(f"  {name}: ")
+            if not value:
+                del merged[name]
+                continue
+            merged[name] = [{"repos": [repo], "value": value}]
         added.append(name)
     if added:
         lib.write_enc_file(lib.SECRETS_ENC_FILE, merged)

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import re
 import subprocess
 import tomllib
@@ -98,7 +99,7 @@ OVERLAYS: tuple[tuple[str, str], ...] = (
 
 def _jinja_env() -> jinja2.Environment:
     # << var >> / <% block %> so GitHub's ${{ ... }} passes through untouched.
-    return jinja2.Environment(
+    env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(str(TEMPLATES)),
         variable_start_string="<<",
         variable_end_string=">>",
@@ -111,6 +112,9 @@ def _jinja_env() -> jinja2.Environment:
         keep_trailing_newline=True,
         undefined=jinja2.StrictUndefined,
     )
+    # A JSON string is a YAML one, whatever characters the value has.
+    env.filters["yaml_string"] = lambda value: json.dumps(value, ensure_ascii=False)
+    return env
 
 
 def _dest_relpath(overlay: str, template_path: Path) -> Path:
