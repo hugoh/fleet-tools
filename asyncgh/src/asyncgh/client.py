@@ -63,10 +63,10 @@ class GhError(RuntimeError):
 
 
 class GhRateLimitError(GhError):
-    """The primary rate limit is exhausted. Waiting for the reset can take up
-    to an hour, so unlike a secondary limit this is raised rather than
-    retried -- and raised, not returned, so a caller can't mistake the 403 for
-    a plan or permission error.
+    """GitHub is rate limiting this token. An exhausted primary limit is raised
+    at once, since its reset can be an hour away; a secondary limit is raised
+    when it outlasts the retries. Raised, not returned, so a caller can't
+    mistake the 403 for a plan or permission error.
     """
 
 
@@ -111,6 +111,10 @@ def _is_primary_rate_limit(response: httpx2.Response) -> bool:
 
 
 def _rate_limit_error(response: httpx2.Response) -> GhRateLimitError:
+    if _is_secondary_rate_limit(response):
+        return GhRateLimitError(
+            error_message(response), status_code=response.status_code
+        )
     message = "GitHub API rate limit exceeded"
     try:
         minutes = max(
@@ -123,6 +127,8 @@ def _rate_limit_error(response: httpx2.Response) -> GhRateLimitError:
 
 
 def _is_retryable(response: httpx2.Response) -> bool:
+    if _is_primary_rate_limit(response):
+        return False
     return response.status_code in RETRY_STATUSES or _is_secondary_rate_limit(response)
 
 
@@ -420,10 +426,11 @@ class GitHubClient:
         A GET follows redirects, as GitHub sends for a renamed repo. Any other
         method returns the redirect.
 
-        An exhausted primary rate limit raises GhRateLimitError.
+        An exhausted primary rate limit raises GhRateLimitError, as does a
+        secondary one that outlasts the retries.
         """
         response = await self._send_with_retry(method, path, json=json, params=params)
-        if _is_primary_rate_limit(response):
+        if _is_primary_rate_limit(response) or _is_secondary_rate_limit(response):
             raise _rate_limit_error(response)
         return response
 
@@ -474,9 +481,10 @@ class GitHubClient:
         raises GhError with the joined messages and the first error's
         `type` as `error_type` -- callers have no partial-data story, so
         partial loss is worse than a loud failure. RATE_LIMITED errors
-        retry (same backoff as api_raw) since they're the one transient
-        GraphQL failure mode; other GraphQL errors (bad query, not found)
-        are not transient and raise immediately. One retry loop covers
+        retry (same backoff as api_raw) unless the primary limit is
+        exhausted; either way the limit ends in GhRateLimitError. Other
+        GraphQL errors (bad query, not found) are not transient and raise
+        immediately. One retry loop covers
         transport errors, retryable HTTP statuses, and RATE_LIMITED
         together -- calling api_raw here (which retries on its own) would
         compound two retry loops into up to max_retries**2 real requests.
@@ -498,6 +506,8 @@ class GitHubClient:
                     )
                     if _is_retryable(response):
                         response.raise_for_status()
+                    if _is_primary_rate_limit(response):
+                        raise _rate_limit_error(response)
                     if not response.is_success:
                         raise GhError(
                             error_message(response), status_code=response.status_code
@@ -514,14 +524,20 @@ class GitHubClient:
                     if not errors:
                         return body["data"]
                     if any(error.get("type") == "RATE_LIMITED" for error in errors):
+                        if response.headers.get("x-ratelimit-remaining") == "0":
+                            raise _rate_limit_error(response)
                         raise _GraphQLRateLimited(_format_graphql_errors(errors))
                     raise GhError(
                         _format_graphql_errors(errors),
                         error_type=errors[0].get("type"),
                     )
-        except (_GraphQLRateLimited, _GraphQLInvalidBody) as exc:
+        except _GraphQLRateLimited as exc:
+            raise GhRateLimitError(str(exc)) from exc
+        except _GraphQLInvalidBody as exc:
             raise GhError(str(exc)) from exc
         except httpx2.HTTPStatusError as exc:
+            if _is_secondary_rate_limit(exc.response):
+                raise _rate_limit_error(exc.response) from exc
             raise GhError(
                 error_message(exc.response), status_code=exc.response.status_code
             ) from exc
