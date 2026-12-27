@@ -245,3 +245,12 @@ async def test_run_parallel_counts_a_returned_failure_as_a_failure(capsys):
     out = capsys.readouterr().out
     assert "t1 line" in out
     assert "2 changed" in out
+
+
+@pytest.mark.parametrize("jobs", [0, -1])
+async def test_run_parallel_refuses_to_run_without_a_job(jobs):
+    async def worker(target: Fake) -> Result[Fake]:
+        return Result(target, target.name)
+
+    with pytest.raises(ValueError, match="jobs must be at least 1"):
+        await asyncio.wait_for(run_parallel(_targets(1), worker, jobs=jobs), 1)

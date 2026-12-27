@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 import pytest
 
 from asyncgh import GhError
@@ -177,3 +181,16 @@ def test_repo_without_has_flags_has_no_features_and_stays_hashable():
     repo = Repo(name="r", default_branch="main", is_private=False, is_fork=False)
     assert repo.features == {}
     assert {repo: 1}[repo] == 1
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "many"])
+def test_gh_jobs_must_be_a_positive_whole_number(value):
+    result = subprocess.run(
+        [sys.executable, "-c", "import repokit"],
+        env={**os.environ, "GH_JOBS": value},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert f"GH_JOBS must be a whole number above 0, got '{value}'" in result.stderr

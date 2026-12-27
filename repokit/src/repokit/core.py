@@ -24,7 +24,15 @@ from asyncgh import GhError, GhRateLimitError, aclose_client, fetch_repos
 from reconcilekit import Status
 from reconcilekit import run_parallel as _run_parallel
 
-DEFAULT_JOBS = int(os.environ.get("GH_JOBS", "12"))
+
+def _default_jobs() -> int:
+    raw = os.environ.get("GH_JOBS", "12")
+    if not raw.isdecimal() or int(raw) < 1:
+        raise ValueError(f"GH_JOBS must be a whole number above 0, got {raw!r}")
+    return int(raw)
+
+
+DEFAULT_JOBS = _default_jobs()
 
 
 @dataclass(frozen=True)
