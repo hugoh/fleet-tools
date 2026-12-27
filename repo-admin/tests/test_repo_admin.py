@@ -1099,7 +1099,7 @@ async def test_cmd_secrets_sync_defaults_to_all_configured_secrets(monkeypatch):
         dry_run=False, repos=[], skip=None, secret=None, verbose=False
     )
     assert await repo_admin.cmd_secrets_sync(args) == 0
-    assert sorted(seen_only, key=str) == [{"repo-a"}, {"repo-b"}]
+    assert seen_only == [{"repo-a", "repo-b"}]
 
 
 async def test_cmd_secrets_sync_pushes_each_binding_with_its_own_value(monkeypatch):
@@ -1206,7 +1206,7 @@ async def test_cmd_secrets_sync_only_filters_within_each_binding(monkeypatch):
         dry_run=False, repos=["repo-shared"], skip=None, secret=None, verbose=False
     )
     assert await repo_admin.cmd_secrets_sync(args) == 0
-    assert sorted(seen_only, key=str) == [{"repo-shared"}, {"repo-shared"}]
+    assert seen_only == [{"repo-shared"}]
 
 
 async def test_cmd_secrets_sync_errors_on_empty_value(monkeypatch, capsys):
@@ -1436,7 +1436,7 @@ async def test_cmd_variables_sync_defaults_to_all_configured_variables(monkeypat
         dry_run=False, repos=[], skip=None, variable=None, verbose=False
     )
     assert await repo_admin.cmd_variables_sync(args) == 0
-    assert sorted(seen_only, key=str) == [{"repo-a"}, {"repo-b"}]
+    assert seen_only == [{"repo-a", "repo-b"}]
 
 
 async def test_cmd_variables_sync_errors_on_unknown_variable_name(monkeypatch, capsys):
@@ -1886,3 +1886,71 @@ async def test_secrets_sync_worker_passes_the_environment(monkeypatch):
     )
     await worker(lib.Repo("r", "main", False, False))
     assert seen == [{"environment": "release"}]
+
+
+def test_bootstrap_does_not_put_a_repo_in_another_ones_environment(monkeypatch):
+    in_release = {"repos": ["a"], "value": "v", "environment": "release"}
+    plain = {"repos": ["b"], "value": "shared"}
+    stored = {"NEW": [in_release], "BOTH": [in_release, plain], "BLANK": [in_release]}
+    monkeypatch.setattr(repo_admin.lib, "SECRETS_ENC_FILE", _PresentPath())
+    monkeypatch.setattr(repo_admin.lib, "load_secrets", lambda: stored)
+    written = {}
+    monkeypatch.setattr(
+        repo_admin.lib, "write_enc_file", lambda path, values: written.update(values)
+    )
+
+    def prompt(text):
+        assert "BOTH" not in text
+        return "tok" if "NEW" in text else ""
+
+    added = repo_admin._bootstrap_secret_bindings(set(stored), "r", prompt)
+    assert added == ["BOTH", "NEW"]
+    assert written == {
+        "NEW": [in_release, {"repos": ["r"], "value": "tok"}],
+        "BOTH": [in_release, {"repos": ["b", "r"], "value": "shared"}],
+        "BLANK": [in_release],
+    }
+
+
+def _one_of_two_repos_fails(monkeypatch, *factories):
+    """Has each worker factory fail for `repo` and not for `other`."""
+    ran = []
+
+    async def fake_list_repos(owner, **kwargs):
+        return [REPO, dataclasses.replace(REPO, name="other")]
+
+    def failing(factory):
+        def make_worker(*args):
+            async def worker(repo):
+                ran.append((factory, repo.name))
+                if repo is REPO:
+                    raise GhError("boom")
+                return repo_admin.RepoResult(
+                    repo, repo.name, Status.LIMITED, tag=repo_admin.Tag.UNAVAILABLE
+                )
+
+            return worker
+
+        return make_worker
+
+    monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
+    for factory in factories:
+        monkeypatch.setattr(repo_admin, factory, failing(factory))
+    return ran
+
+
+async def test_a_failing_repo_does_not_keep_squash_titles_from_being_set(monkeypatch):
+    factories = ("make_merge_settings_worker", "make_squash_title_worker")
+    ran = _one_of_two_repos_fails(monkeypatch, *factories)
+    args = argparse.Namespace(repos=[], skip=None, dry_run=False, verbose=False)
+    assert await repo_admin.cmd_merge_sync(args) == 1
+    assert sorted(ran) == [(f, name) for f in factories for name in ("other", "repo")]
+
+
+async def test_a_failing_repo_does_not_hide_the_security_summary(monkeypatch, capsys):
+    _one_of_two_repos_fails(monkeypatch, "make_security_features_worker")
+    args = argparse.Namespace(repos=[], skip=None, dry_run=False, verbose=False)
+    assert await repo_admin.cmd_security_sync(args) == 1
+    captured = capsys.readouterr()
+    assert "Repos with unavailable features: other" in captured.out
+    assert "1 target(s) failed: repo" in captured.err

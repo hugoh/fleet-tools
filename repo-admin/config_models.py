@@ -82,6 +82,7 @@ ENVIRONMENTS = TypeAdapter(list[Environment])
 PAGES_DOMAINS = TypeAdapter(dict[str, str])
 FEATURES = TypeAdapter(dict[str, Annotated[Features, _or_empty(dict)]])
 VARIABLES = TypeAdapter(dict[str, Annotated[Variable, _or_empty(dict)]])
+VARIABLE_VALUES = TypeAdapter(dict[str, str])
 SECRETS = TypeAdapter(dict[str, list[Annotated[SecretBinding, _or_empty(dict)]]])
 
 

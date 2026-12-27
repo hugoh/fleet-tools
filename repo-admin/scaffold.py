@@ -70,13 +70,11 @@ def _canonical_hk_versions() -> tuple[str, str]:
     return hk.group(1), cfg.group(1)
 
 
-def _tools_block(
-    tools: dict[str, str], groups: list[str], *, python_extra: bool, pypi: bool
-) -> str:
+def _tools_block(tools: dict[str, str], groups: list[str], *, pypi: bool) -> str:
     wanted = list(BASE_TOOLS)
     if "shell" in groups:
         wanted += SHELL_TOOLS
-    if "python" in groups or python_extra:
+    if "python" in groups:
         wanted += PYTHON_TOOLS
     if pypi:
         wanted += PYPI_TOOLS
@@ -178,9 +176,7 @@ def _context(args: argparse.Namespace, name: str) -> dict[str, object]:
         hk_groups.append("python")
     hk_version, hk_config_version = _canonical_hk_versions()
     tools = _canonical_tools()
-    tools_block = _tools_block(
-        tools, hk_groups, python_extra=args.tests == "python", pypi=bool(args.pypi)
-    )
+    tools_block = _tools_block(tools, hk_groups, pypi=bool(args.pypi))
     return {
         "repo_name": name,
         "default_branch": args.default_branch,
@@ -252,15 +248,13 @@ def _render_overlay(
     return written, skipped
 
 
-def _init_vcs(target: Path, *, dry_run: bool) -> str:
+def _init_vcs(target: Path) -> str:
     if (target / ".jj").exists():
         return "jj repo already present — left as-is"
     if (target / ".git").exists():
         return (
             "git repo present, no .jj — run `jj git init --colocate` yourself if wanted"
         )
-    if dry_run:
-        return "would run `jj git init`"
     try:
         subprocess.run(
             ["jj", "git", "init"], cwd=target, check=True, capture_output=True
@@ -272,11 +266,9 @@ def _init_vcs(target: Path, *, dry_run: bool) -> str:
     return "ran `jj git init`"
 
 
-def _pin_actions(target: Path, *, dry_run: bool, no_pin: bool) -> str:
+def _pin_actions(target: Path, *, no_pin: bool) -> str:
     if no_pin:
         return "skipped (--no-pin)"
-    if dry_run:
-        return "would run `pinact run` to pin action refs"
     try:
         subprocess.run(
             ["mise", "exec", "--", "pinact", "run"],
@@ -319,10 +311,8 @@ async def run(args: argparse.Namespace) -> int:
         print(f"  {'exists, kept':>11}  {path}")
 
     if all_written and not args.dry_run:
-        print(f"  {'vcs':>11}  {_init_vcs(target, dry_run=args.dry_run)}")
-        print(
-            f"  {'pin':>11}  {_pin_actions(target, dry_run=args.dry_run, no_pin=args.no_pin)}"
-        )
+        print(f"  {'vcs':>11}  {_init_vcs(target)}")
+        print(f"  {'pin':>11}  {_pin_actions(target, no_pin=args.no_pin)}")
 
     print("\nnext:")
     print("  - /project-setup            (jj policy + raw-git block in CLAUDE.md)")

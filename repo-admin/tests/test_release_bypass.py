@@ -63,7 +63,9 @@ def _worker(
         return _FakeResponseWithJson(200, {**stored[ruleset_id], "id": ruleset_id})
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
-    monkeypatch.setattr(protection, "required_checks", lambda docs: list(contexts))
+    monkeypatch.setattr(
+        protection, "required_checks", lambda docs, branch: list(contexts)
+    )
     monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
     patch_api(monkeypatch, fake_api_raw)
     worker = protection.make_branch_protection_worker(
@@ -165,3 +167,29 @@ def test_config_maps_each_repo_to_the_app(monkeypatch, tmp_path):
     assert lib.default_release_apps() == {}
     path.write_text("app_id: 42\nrepos:\n  - a\n  - b\n")
     assert lib.default_release_apps() == {"a": 42, "b": 42}
+
+
+async def test_a_repo_without_a_gate_is_reported_as_such(monkeypatch):
+    worker, _ = _worker(
+        monkeypatch, contexts=[], existing=_desired(), classic=False, dry_run=True
+    )
+    result = await worker(REPO)
+    assert result.tag == protection.Tag.NO_GATE
+    assert result.status == Status.LIMITED_UNCHANGED
+    assert "no gate job" in result.line
+
+
+async def test_a_check_held_back_is_named(monkeypatch):
+    worker, _ = _worker(monkeypatch, contexts=["ci-gate", "new-gate"], dry_run=True)
+
+    async def reported(*args):
+        return [{"name": "ci-gate"}]
+
+    async def shas(*args):
+        return ["sha"]
+
+    monkeypatch.setattr(protection, "_github_actions_check_runs", reported)
+    monkeypatch.setattr(protection, "_recent_pr_head_shas", shas)
+    result = await worker(REPO)
+    assert result.status == Status.LIMITED
+    assert "held back new-gate" in result.line

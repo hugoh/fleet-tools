@@ -1,5 +1,6 @@
 import asyncio
 
+import lib
 import protection
 import pytest
 import rulesets
@@ -123,7 +124,9 @@ def _branch_protection_worker(
         return list(repo_rulesets)
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
-    monkeypatch.setattr(protection, "required_checks", lambda docs: list(contexts))
+    monkeypatch.setattr(
+        protection, "required_checks", lambda docs, branch: list(contexts)
+    )
     monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
     monkeypatch.setattr(protection.rulesets, "gating", fake_rulesets)
     monkeypatch.setattr(protection, "_github_actions_check_runs", fake_check_runs)
@@ -421,7 +424,8 @@ async def test_checks_kept_without_a_gate_are_tagged(monkeypatch):
 
 
 async def test_only_github_actions_check_runs_count_as_reported(monkeypatch):
-    async def fake_api_json(method, path, **k):
+    async def fake_api_json(method, path, *, params):
+        assert params == {"per_page": "100"}
         return {
             "check_runs": [
                 _run("ci-gate", "success"),
@@ -501,7 +505,7 @@ async def test_workflow_docs_skips_files_it_cannot_parse(monkeypatch):
         return "a: [" if path.endswith("broken.yml") else "jobs: {}"
 
     patch_api(monkeypatch, fake_api_raw)
-    monkeypatch.setattr(protection, "file_text", fake_file_text)
+    monkeypatch.setattr(lib, "file_text", fake_file_text)
     assert await protection._workflow_docs("hugoh", "r", "main") == [{"jobs": {}}]
 
 
@@ -513,7 +517,7 @@ async def test_workflow_docs_does_not_hide_a_failed_request(monkeypatch):
         raise GhError("down", status_code=500)
 
     patch_api(monkeypatch, fake_api_raw)
-    monkeypatch.setattr(protection, "file_text", fake_file_text)
+    monkeypatch.setattr(lib, "file_text", fake_file_text)
     with pytest.raises(GhError, match="down"):
         await protection._workflow_docs("hugoh", "r", "main")
 
@@ -678,7 +682,9 @@ def _patch_branch_protection_lookups(monkeypatch, *, contexts, matching_rulesets
         return list(matching_rulesets)
 
     monkeypatch.setattr(protection, "_recent_pr_head_shas", fake_shas)
-    monkeypatch.setattr(protection, "required_checks", lambda docs: list(contexts))
+    monkeypatch.setattr(
+        protection, "required_checks", lambda docs, branch: list(contexts)
+    )
     monkeypatch.setattr(protection, "_workflow_docs", fake_docs)
     monkeypatch.setattr(protection.rulesets, "gating", fake_rulesets)
 
@@ -778,7 +784,7 @@ async def test_only_the_place_that_drifted_is_updated(monkeypatch):
 async def test_a_private_repo_without_protection_in_its_plan_is_only_reported(
     monkeypatch, dry_run
 ):
-    monkeypatch.setattr(protection, "required_checks", lambda docs: ["ci-gate"])
+    monkeypatch.setattr(protection, "required_checks", lambda docs, branch: ["ci-gate"])
     github = FakeGitHub(
         monkeypatch, {"/branches/main/protection": 403, "/rulesets": 403}
     )
@@ -879,7 +885,18 @@ async def test_a_failing_audit_does_not_fail_the_sync(monkeypatch):
     )
     result = await worker(REPO)
     assert result.status == Status.OK
-    assert audits == {}
+    assert audits == {"repo": protection.RepoAudit(error="boom")}
+
+
+async def test_an_audit_that_hits_the_rate_limit_stops_the_run(monkeypatch):
+    async def limited(*args):
+        raise lib.GhRateLimitError("limit")
+
+    FakeGitHub(monkeypatch)
+    monkeypatch.setattr(protection, "audit_repo", limited)
+    worker = protection.make_branch_protection_worker("hugoh", True, audit={})
+    with pytest.raises(lib.GhRateLimitError):
+        await worker(REPO)
 
 
 def _pull(sha, *, state="open", merged_at=None):
@@ -953,7 +970,7 @@ async def test_workflow_docs_fetches_files_concurrently(monkeypatch):
 
     tracked = _Concurrency(fake_file_text)
     patch_api(monkeypatch, fake_api_raw)
-    monkeypatch.setattr(protection, "file_text", tracked)
+    monkeypatch.setattr(lib, "file_text", tracked)
     assert len(await protection._workflow_docs("hugoh", "repo", "main")) == 3
     assert tracked.peak == 3
 

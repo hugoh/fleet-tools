@@ -15,13 +15,14 @@ import yaml
 from audit import RepoAudit, audit_workflows, red_workflows
 from lib import (
     GhError,
+    GhRateLimitError,
     Repo,
     RepoResult,
     Status,
     Write,
     api_json,
     api_raw,
-    file_text,
+    fetch_workflow_texts,
     raise_for_error,
     reconcile_writes,
     result_line,
@@ -147,7 +148,11 @@ async def _recent_pr_head_shas(owner: str, name: str) -> list[str]:
 
 
 async def _github_actions_check_runs(owner: str, name: str, sha: str) -> list[dict]:
-    data = await api_json("GET", f"/repos/{owner}/{name}/commits/{sha}/check-runs")
+    data = await api_json(
+        "GET",
+        f"/repos/{owner}/{name}/commits/{sha}/check-runs",
+        params={"per_page": "100"},
+    )
     return [
         run
         for run in data["check_runs"]
@@ -157,37 +162,8 @@ async def _github_actions_check_runs(owner: str, name: str, sha: str) -> list[di
 
 async def _workflow_docs(owner: str, name: str, ref: str) -> list[dict]:
     """Parsed `.github/workflows/*.y(a)ml` documents at `ref`."""
-    listing = await api_raw(
-        "GET",
-        f"/repos/{owner}/{name}/contents/.github/workflows",
-        params={"ref": ref},
-    )
-    if listing.status_code == 404:
-        return []
-    raise_for_error(listing)
-    entries = listing.json()
-    if not isinstance(entries, list):
-        return []
-
-    filenames = [
-        entry.get("name", "")
-        for entry in entries
-        if entry.get("type") == "file"
-        and entry.get("name", "").endswith((".yml", ".yaml"))
-    ]
-    texts = await asyncio.gather(
-        *(
-            file_text(owner, name, f".github/workflows/{filename}", ref=ref)
-            for filename in filenames
-        ),
-        return_exceptions=True,
-    )
     docs: list[dict] = []
-    for text in texts:
-        if isinstance(text, ValueError):
-            continue
-        if isinstance(text, BaseException):
-            raise text
+    for text in await fetch_workflow_texts(owner, name, ref):
         try:
             doc = yaml.safe_load(text) or {}
         except yaml.YAMLError:
@@ -287,7 +263,7 @@ async def _plan_protection(
         _classic_protection(owner, repo),
         rulesets.gating(owner, repo),
     )
-    plan = _Plan(repo, classic, gates, required_checks(docs), docs)
+    plan = _Plan(repo, classic, gates, required_checks(docs, repo.default_branch), docs)
     existing = plan.existing
 
     if plan_gated and not gates:
@@ -391,7 +367,9 @@ async def audit_repo(
             params={"per_page": "100"},
         ),
     )
-    report = audit_workflows(plan.docs, plan.contexts, ignored)
+    report = audit_workflows(
+        plan.docs, plan.contexts, ignored, branch=repo.default_branch
+    )
     if plan.plan_gated:
         report.unlisted = []
     active = {w["id"] for w in workflows.get("workflows", []) if w["state"] == "active"}
@@ -417,9 +395,12 @@ async def _reconcile_release(
         repo,
         writes,
         dry_run=dry_run,
-        planned=f"would update release rulesets{replaces}",
-        applied=f"updated release rulesets{replaces}",
-        unchanged=f"release rulesets: {len(plan.contexts)} required checks",
+        planned=f"would update release rulesets{replaces}{plan.notes_suffix}",
+        applied=f"updated release rulesets{replaces}{plan.notes_suffix}",
+        unchanged=f"release rulesets: {len(plan.contexts)} required checks"
+        + plan.notes_suffix,
+        at_target=not plan.incomplete,
+        tag=Tag.NO_GATE if plan.no_gate else None,
     )
 
 
@@ -443,8 +424,10 @@ def make_branch_protection_worker(
         if audit is not None:
             try:
                 audit[repo.name] = await audit_repo(owner, repo, plan, ignored)
-            except GhError:
-                pass
+            except GhRateLimitError:
+                raise
+            except GhError as exc:
+                audit[repo.name] = RepoAudit(error=str(exc))
         if plan.final:
             return plan.final
         app_id = (release_apps or {}).get(repo.name)

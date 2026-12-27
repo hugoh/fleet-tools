@@ -1,6 +1,9 @@
+import argparse
 from datetime import UTC, datetime
 
+import activity
 import httpx
+import lib
 import pytest
 import respx
 from activity import (
@@ -131,6 +134,9 @@ async def test_fetch_commit_dates_follows_pagination(httpx2_mock: respx.Router):
         return_value=httpx.Response(
             200,
             json=[_commit(date="2026-08-20T10:00:00Z") for _ in range(100)],
+            headers={
+                "link": f'<{API_BASE}/repos/hugoh/repo-a/commits?page=2>; rel="next"'
+            },
         )
     )
     dates = await fetch_commit_dates(
@@ -190,7 +196,9 @@ def _row(name="repo-a", score=1.5, one=1, six=2, twelve=3, private=False):
 
 
 def test_render_table_includes_repo_names():
-    table = render_table("Test", [_row(name="repo-a"), _row(name="repo-b")], limit=20)
+    table = render_table(
+        "Test", [_row(name="repo-a"), _row(name="repo-b")], limit=20, window_months=12
+    )
     rendered = "".join(str(cell) for column in table.columns for cell in column.cells)
     assert "repo-a" in rendered
     assert "repo-b" in rendered
@@ -198,11 +206,56 @@ def test_render_table_includes_repo_names():
 
 def test_render_table_truncates_to_limit():
     rows = [_row(name=f"repo-{i}") for i in range(5)]
-    table = render_table("Test", rows, limit=2)
+    table = render_table("Test", rows, limit=2, window_months=12)
     assert table.row_count == 2
 
 
 def test_render_table_limit_zero_means_unlimited():
     rows = [_row(name=f"repo-{i}") for i in range(5)]
-    table = render_table("Test", rows, limit=0)
+    table = render_table("Test", rows, limit=0, window_months=12)
     assert table.row_count == 5
+
+
+@pytest.mark.parametrize(
+    ("window", "columns"),
+    [(1, ["1MO"]), (3, ["1MO"]), (6, ["1MO", "6MO"]), (24, ["1MO", "6MO", "12MO"])],
+)
+def test_render_table_only_has_the_periods_the_window_covers(window, columns):
+    table = render_table("Test", [_row()], limit=0, window_months=window)
+    headers = [str(column.header) for column in table.columns]
+    assert headers == ["REPO", "SCORE", *columns, "PRIVATE"]
+    assert all(len(list(column.cells)) == 1 for column in table.columns)
+
+
+@pytest.mark.parametrize(
+    "option", [["--half-life-days", "0"], ["-H", "-1"], ["-w", "0"], ["-H", "nan"]]
+)
+def test_a_period_must_be_above_zero(option, capsys):
+    parser = argparse.ArgumentParser()
+    activity.add_arguments(parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(option)
+    assert "must be above 0" in capsys.readouterr().err
+
+
+async def test_run_ranks_all_repos_then_the_public_ones(monkeypatch, capsys):
+    async def fake_list_repos(owner):
+        return [REPO_A, REPO_B]
+
+    async def fake_dates(owner, repos, author, since):
+        assert author == "me"
+        return {repo.name: [datetime.now(UTC)] for repo in repos}
+
+    async def fake_viewer():
+        return "me"
+
+    monkeypatch.setattr(activity, "list_repos", fake_list_repos)
+    monkeypatch.setattr(activity, "fetch_commit_dates", fake_dates)
+    monkeypatch.setattr(lib, "viewer", fake_viewer)
+    args = argparse.Namespace(window_months=12, half_life_days=30, limit=20)
+    assert await activity.run(args) == 0
+    everything, public = capsys.readouterr().out.split("Public repos only")
+    assert "repo-a" in everything
+    assert "repo-b" in everything
+    assert "repo-a" in public
+    assert "repo-b" not in public
