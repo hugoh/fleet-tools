@@ -21,7 +21,7 @@ your own retry budget, or as an async context manager.
 | [githubkit](https://github.com/yanyongyu/githubkit) | yes | Pydantic models, generated from GitHub's OpenAPI spec |
 | [gidgethub](https://github.com/gidgethub/gidgethub) | yes | sans-I/O, bring-your-own HTTP client |
 | [ghapi](https://ghapi.fast.ai) (fast.ai) | no | OpenAPI-generated, dynamic attribute access |
-| **asyncgh** | yes | plain `dict`s, ~550 lines |
+| **asyncgh** | yes | plain `dict`s, under 1000 lines |
 
 `githubkit` gives you typed responses and full API coverage, at the cost of
 codegen'd models and a `pydantic` dependency. `gidgethub` is closest in
@@ -51,7 +51,9 @@ statuses — 429, 500, 502, 503, 504 — via [`stamina`](https://stamina.hynek.m
 A `Retry-After` header sets the exact wait; otherwise exponential backoff with
 jitter. `max_retries` (default from `GH_MAX_RETRIES`, else 3) caps the
 retries per `GitHubClient` instance; there is no wall-clock timeout, so a
-minute-long `Retry-After` is honoured in full. When the retries are spent the
+minute-long `Retry-After` is honoured in full. A POST is only retried on a rate
+limit or a failed connection, since after any other failure GitHub may already
+have acted on it. When the retries are spent the
 last response is returned unchanged for the caller to judge.
 
 Rate limits are the exception: they raise `GhRateLimitError`, from `api_raw` and
@@ -104,5 +106,6 @@ shared default client with `ASYNCGH_CACHE_MAX_BYTES` and
 
 `repo-admin/` (in this repo) uses it for every account-wide GitHub command --
 `repo_admin.py`'s `sync` subcommands and `activity.py` via `api_raw`/
-`api_json`/pagination; `digest.py` (wrapped by `../digest-action/`) is the
-one driving `graphql()`.
+`api_json`/pagination;
+[`digest-action`](https://github.com/hugoh/digest-action) is the one driving
+`graphql()`.
