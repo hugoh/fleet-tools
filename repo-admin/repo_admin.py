@@ -497,6 +497,20 @@ async def _features_sync(args: argparse.Namespace) -> int:
     return await _run_worker_sync(args, make_features_worker)
 
 
+def _all_found(source: str, wanted: set[str], repos: list[Repo]) -> bool:
+    """Reports the repos `source` names that weren't listed, which would
+    otherwise be skipped without a word.
+    """
+    missing = wanted - {repo.name for repo in repos}
+    if missing:
+        _echo_name_line(
+            f"error: {source}: no such repo, or it is archived or an excluded "
+            f"fork: {', '.join(sorted(missing))}",
+            file=sys.stderr,
+        )
+    return not missing
+
+
 async def cmd_environments_sync(args: argparse.Namespace) -> int:
     config = lib.default_environments()
     only = set(args.repos) or set(config)
@@ -504,13 +518,15 @@ async def cmd_environments_sync(args: argparse.Namespace) -> int:
     if not names:
         return 0
     owner = await default_owner()
+    repos = await list_repos(owner, only=names)
+    all_found = _all_found("config/environments.yaml", names, repos)
     await run_parallel(
-        await list_repos(owner, only=names),
+        repos,
         environments.make_environments_worker(owner, args.dry_run, config),
         verbose=args.verbose,
         dry_run=args.dry_run,
     )
-    return 0
+    return 0 if all_found else 1
 
 
 # ---------------------------------------------------------------------------
@@ -775,12 +791,39 @@ def _tagged(results: list[RepoResult], tag: protection.Tag) -> list[str]:
     return sorted(r.repo.name for r in results if r.tag == tag)
 
 
+async def _run_pass(
+    args: argparse.Namespace, repos: list[Repo], worker
+) -> tuple[list[RepoResult], bool]:
+    """`(results, ok)` of one of several independent passes: a repo failing in
+    one is reported without keeping the next ones from running. An exhausted
+    rate limit still stops the run.
+    """
+    done: list[RepoResult] = []
+
+    async def recording(repo: Repo) -> RepoResult:
+        result = await worker(repo)
+        done.append(result)
+        return result
+
+    try:
+        results = await run_parallel(
+            repos, recording, verbose=args.verbose, dry_run=args.dry_run
+        )
+    except GhRateLimitError:
+        raise
+    except GhError as exc:
+        print(exc, file=sys.stderr)
+        return done, False
+    return results, True
+
+
 async def cmd_protection_sync(args: argparse.Namespace) -> int:
     owner = await default_owner()
     exclude = default_branch_protection_exclude()
     repos = await list_repos_for_args(args, extra_skip=exclude)
     audits: dict[str, audit.RepoAudit] = {}
-    results = await run_parallel(
+    results, ok = await _run_pass(
+        args,
         repos,
         protection.make_branch_protection_worker(
             owner,
@@ -791,8 +834,6 @@ async def cmd_protection_sync(args: argparse.Namespace) -> int:
             verbose=args.verbose,
             release_apps=default_release_apps(),
         ),
-        verbose=args.verbose,
-        dry_run=args.dry_run,
     )
 
     # Being excluded only keeps the apply loop above from touching a repo --
@@ -807,22 +848,22 @@ async def cmd_protection_sync(args: argparse.Namespace) -> int:
     unprotect_results = []
     if unprotect_names:
         excluded_repos = await list_repos(owner, only=unprotect_names)
-        unprotect_results = await run_parallel(
+        unprotect_results, unprotect_ok = await _run_pass(
+            args,
             excluded_repos,
             protection.make_branch_unprotect_worker(owner, args.dry_run),
-            verbose=args.verbose,
-            dry_run=args.dry_run,
         )
+        ok = ok and unprotect_ok
 
     # A separate pass, so a repo whose branch protection needs attention still
     # has its releases frozen. Private repos are left alone.
     if public := [repo for repo in repos if not repo.is_private]:
-        await run_parallel(
+        _, freeze_ok = await _run_pass(
+            args,
             public,
             release_freeze.make_release_freeze_worker(owner, args.dry_run),
-            verbose=args.verbose,
-            dry_run=args.dry_run,
         )
+        ok = ok and freeze_ok
 
     Tag = protection.Tag
     summary = []
@@ -839,7 +880,7 @@ async def cmd_protection_sync(args: argparse.Namespace) -> int:
         print("Summary:")
         for line in summary:
             print(f"  {line}")
-    return 0
+    return 0 if ok else 1
 
 
 # ---------------------------------------------------------------------------
@@ -1050,6 +1091,8 @@ async def cmd_pages_sync(args: argparse.Namespace) -> int:
             return 1
     else:
         only = set(domains)
+        if not only:  # list_repos reads an empty set as "every repo"
+            return 0
 
     repos = await list_repos(await default_owner(), only=only, skip=as_set(args.skip))
     await run_parallel(
@@ -1403,6 +1446,8 @@ async def _run_name_sync(
                 failed = True
                 continue
             repos = await list_repos(owner, only=target_repos)
+            if not _all_found(name, target_repos, repos):
+                failed = True
             try:
                 await run_parallel(
                     repos,

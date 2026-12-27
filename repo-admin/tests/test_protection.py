@@ -2,7 +2,7 @@ import asyncio
 
 import protection
 import pytest
-from helpers import REPO, _FakeResponse, _FakeResponseWithJson
+from helpers import PRIVATE_REPO, REPO, _FakeResponse, _FakeResponseWithJson
 from lib import GhError, Status
 
 # ---------------------------------------------------------------------------
@@ -461,6 +461,11 @@ async def test_branch_unprotect_worker_dry_run_does_not_delete(monkeypatch):
     assert result.tag == protection.Tag.UNPROTECTED
     assert "would remove protection" in result.line
     assert calls == ["GET"]
+
+
+async def test_branch_unprotect_worker_leaves_a_plan_gated_private_repo(monkeypatch):
+    worker = _branch_unprotect_worker(monkeypatch, dry_run=False, status_code=403)
+    assert (await worker(PRIVATE_REPO)).status == Status.UNCHANGED
 
 
 async def test_branch_unprotect_worker_already_unprotected_is_unchanged(monkeypatch):

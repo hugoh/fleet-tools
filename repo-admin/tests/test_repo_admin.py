@@ -948,6 +948,63 @@ async def test_cmd_protection_sync_freezes_releases_of_public_repos_only(
     assert len(calls) == passes
 
 
+def _protection_sync_with_failing_repo(monkeypatch, error):
+    other = dataclasses.replace(REPO, name="other")
+    frozen = []
+
+    async def fake_list_repos(owner, **kwargs):
+        return [REPO, other]
+
+    def fake_protection_worker(*a, **k):
+        async def worker(repo):
+            if repo is REPO:
+                raise error
+            return repo_admin.RepoResult(
+                repo, repo.name, Status.LIMITED, tag=protection.Tag.NO_GATE
+            )
+
+        return worker
+
+    def fake_freeze_worker(*a, **k):
+        async def worker(repo):
+            frozen.append(repo.name)
+            return repo_admin.RepoResult(repo, repo.name, Status.OK)
+
+        return worker
+
+    monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
+    monkeypatch.setattr(repo_admin, "default_branch_protection_exclude", set)
+    monkeypatch.setattr(
+        protection, "make_branch_protection_worker", fake_protection_worker
+    )
+    monkeypatch.setattr(
+        repo_admin.release_freeze, "make_release_freeze_worker", fake_freeze_worker
+    )
+    return frozen
+
+
+async def test_a_failing_repo_does_not_keep_releases_from_being_frozen(
+    monkeypatch, capsys
+):
+    frozen = _protection_sync_with_failing_repo(monkeypatch, GhError("boom"))
+    args = argparse.Namespace(repos=[], skip=None, dry_run=False, verbose=False)
+    assert await repo_admin.cmd_protection_sync(args) == 1
+    assert sorted(frozen) == ["other", "repo"]
+    captured = capsys.readouterr()
+    assert "1 target(s) failed: repo" in captured.err
+    assert "No gate job, checks left as they are: other" in captured.out
+
+
+async def test_a_rate_limit_stops_protection_sync(monkeypatch):
+    frozen = _protection_sync_with_failing_repo(
+        monkeypatch, repo_admin.GhRateLimitError("limit")
+    )
+    args = argparse.Namespace(repos=[], skip=None, dry_run=False, verbose=False)
+    with pytest.raises(repo_admin.GhRateLimitError):
+        await repo_admin.cmd_protection_sync(args)
+    assert frozen == []
+
+
 # ---------------------------------------------------------------------------
 # sync (meta)
 # ---------------------------------------------------------------------------
@@ -1511,6 +1568,17 @@ async def test_cmd_pages_sync_defaults_to_mapped_repos(monkeypatch):
     }
 
 
+async def test_cmd_pages_sync_with_an_empty_mapping_touches_no_repo(monkeypatch):
+    monkeypatch.setattr(repo_admin.lib, "default_pages_domains", dict)
+
+    async def fail(*a, **k):
+        raise AssertionError("an empty mapping must not mean every repo")
+
+    monkeypatch.setattr(repo_admin, "list_repos", fail)
+    args = argparse.Namespace(dry_run=False, repos=[], skip=None, verbose=False)
+    assert await repo_admin.cmd_pages_sync(args) == 0
+
+
 async def test_cmd_pages_sync_errors_on_unmapped_repo(monkeypatch, capsys):
     monkeypatch.setattr(
         repo_admin.lib, "default_pages_domains", lambda: {"awesome-jj": DOMAIN}
@@ -1724,12 +1792,18 @@ async def test_secrets_sync_worker_apply_calls_set_repo_secret(monkeypatch):
     assert calls == [("hugoh", "repo", "NAME", "the-value")]
 
 
-def _recording_list_repos():
+def _recording_list_repos(monkeypatch):
     seen_only = []
+
+    async def fake_set(*a, **k):
+        pass
+
+    monkeypatch.setattr(repo_admin.lib, "set_repo_secret", fake_set)
+    monkeypatch.setattr(repo_admin.lib, "set_repo_variable", fake_set)
 
     async def fake_list_repos(owner, *, only=None, skip=None, require_only_match=False):
         seen_only.append(only)
-        return []
+        return [dataclasses.replace(REPO, name=name) for name in sorted(only or [])]
 
     return seen_only, fake_list_repos
 
@@ -1747,7 +1821,7 @@ async def test_cmd_secrets_sync_defaults_to_all_configured_secrets(monkeypatch):
             "NAME_B": [_binding(["repo-b"], "vb")],
         },
     )
-    seen_only, fake_list_repos = _recording_list_repos()
+    seen_only, fake_list_repos = _recording_list_repos(monkeypatch)
     monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
     args = argparse.Namespace(
         dry_run=False, repos=[], skip=None, secret=None, verbose=False
@@ -1854,7 +1928,7 @@ async def test_cmd_secrets_sync_only_filters_within_each_binding(monkeypatch):
             "NAME_B": [_binding(["repo-b", "repo-shared"], "vb")],
         },
     )
-    seen_only, fake_list_repos = _recording_list_repos()
+    seen_only, fake_list_repos = _recording_list_repos(monkeypatch)
     monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
     args = argparse.Namespace(
         dry_run=False, repos=["repo-shared"], skip=None, secret=None, verbose=False
@@ -1872,7 +1946,7 @@ async def test_cmd_secrets_sync_errors_on_empty_value(monkeypatch, capsys):
             "NAME_B": [_binding(["repo-b"], "vb")],
         },
     )
-    processed, fake_list_repos = _recording_list_repos()
+    processed, fake_list_repos = _recording_list_repos(monkeypatch)
     monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
     args = argparse.Namespace(
         dry_run=False, repos=[], skip=None, secret=None, verbose=False
@@ -1882,11 +1956,52 @@ async def test_cmd_secrets_sync_errors_on_empty_value(monkeypatch, capsys):
     assert processed == [{"repo-b"}]
 
 
+async def test_cmd_secrets_sync_reports_a_repo_it_cannot_find(monkeypatch, capsys):
+    monkeypatch.setattr(
+        repo_admin.lib,
+        "load_secrets",
+        lambda: {"NAME_A": [_binding(["repo", "typo"], "va")]},
+    )
+
+    async def fake_list_repos(owner, **kwargs):
+        return [REPO]
+
+    monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
+    calls = []
+
+    async def fake_set_repo_secret(owner, repo_name, secret_name, value):
+        calls.append(repo_name)
+
+    monkeypatch.setattr(repo_admin.lib, "set_repo_secret", fake_set_repo_secret)
+    args = argparse.Namespace(
+        dry_run=False, repos=[], skip=None, secret=None, verbose=False
+    )
+    assert await repo_admin.cmd_secrets_sync(args) == 1
+    assert calls == ["repo"]
+    err = capsys.readouterr().err
+    assert "NAME_A" in err
+    assert "typo" in err
+
+
+async def test_cmd_environments_sync_reports_a_repo_it_cannot_find(monkeypatch, capsys):
+    monkeypatch.setattr(
+        repo_admin.lib, "default_environments", lambda: {"typo": {"pypi": {}}}
+    )
+
+    async def fake_list_repos(owner, **kwargs):
+        return []
+
+    monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
+    args = argparse.Namespace(dry_run=True, repos=[], skip=None, verbose=False)
+    assert await repo_admin.cmd_environments_sync(args) == 1
+    assert "typo" in capsys.readouterr().err
+
+
 async def test_cmd_secrets_sync_dry_run_still_reads_the_mapping(monkeypatch):
     monkeypatch.setattr(
         repo_admin.lib, "load_secrets", lambda: {"NAME_A": [_binding(["repo-a"], "")]}
     )
-    seen_only, fake_list_repos = _recording_list_repos()
+    seen_only, fake_list_repos = _recording_list_repos(monkeypatch)
     monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
 
     async def fail_set(*a, **k):
@@ -1916,7 +2031,7 @@ async def test_cmd_secrets_sync_resolves_owner_once(monkeypatch):
     monkeypatch.setattr(
         repo_admin.lib, "load_secrets", lambda: {"NAME_A": [_binding(["repo-a"], "va")]}
     )
-    _, fake_list_repos = _recording_list_repos()
+    _, fake_list_repos = _recording_list_repos(monkeypatch)
     monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
     calls = _count_default_owner_calls(monkeypatch)
     args = argparse.Namespace(
@@ -2043,7 +2158,7 @@ async def test_cmd_variables_sync_defaults_to_all_configured_variables(monkeypat
     monkeypatch.setattr(
         repo_admin.lib, "decrypt_variables", lambda: {"A": "1", "B": "2"}
     )
-    seen_only, fake_list_repos = _recording_list_repos()
+    seen_only, fake_list_repos = _recording_list_repos(monkeypatch)
     monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
     args = argparse.Namespace(
         dry_run=False, repos=[], skip=None, variable=None, verbose=False
@@ -2066,7 +2181,7 @@ async def test_cmd_variables_sync_errors_on_unknown_variable_name(monkeypatch, c
 async def test_cmd_variables_sync_resolves_owner_once(monkeypatch):
     monkeypatch.setattr(repo_admin.lib, "default_variables", lambda: {"A": ["repo-a"]})
     monkeypatch.setattr(repo_admin.lib, "decrypt_variables", lambda: {"A": "1"})
-    _, fake_list_repos = _recording_list_repos()
+    _, fake_list_repos = _recording_list_repos(monkeypatch)
     monkeypatch.setattr(repo_admin, "list_repos", fake_list_repos)
     calls = _count_default_owner_calls(monkeypatch)
     args = argparse.Namespace(

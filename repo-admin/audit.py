@@ -16,7 +16,8 @@ from workflows import GATE_JOB, closure, jobs_of, triggers
 
 _CI_GATE = "ci-gate"
 _RELEASE_KEYS = {"release", "release-please", "tag"}
-_RELEASE_USES = re.compile(r"/(spoon-)?release\.yml@")
+_RELEASE_USES = re.compile(r"/((spoon-)?release|pages|pages-deploy)\.yml@")
+_DEPLOY_ACTION = "actions/deploy-pages@"
 _MANAGED_RUN_PATH = ".github/workflows/"
 
 
@@ -34,6 +35,10 @@ def _is_release(key: str, job: dict) -> bool:
         key in _RELEASE_KEYS
         or key.startswith("publish")
         or bool(_RELEASE_USES.search(str(job.get("uses", ""))))
+        or any(
+            str(step.get("uses", "")).startswith(_DEPLOY_ACTION)
+            for step in job.get("steps") or []
+        )
     )
 
 

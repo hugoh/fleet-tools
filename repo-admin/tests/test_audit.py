@@ -55,6 +55,16 @@ def test_publish_and_reusable_release_calls_are_release_jobs():
     assert report.ungated == ["cut", "publish-pypi"]
 
 
+def test_pages_deploys_are_release_jobs():
+    doc = wf(
+        site={"steps": [{"uses": "actions/deploy-pages@abc"}]},
+        pages={"uses": "hugoh/gh-workflows/.github/workflows/pages-deploy.yml@abc"},
+        build={"uses": "hugoh/gh-workflows/.github/workflows/pages-build.yml@abc"},
+    )
+    report = audit.audit_workflows([doc], required=[])
+    assert report.ungated == ["pages", "site"]
+
+
 def test_non_release_jobs_are_ignored():
     assert audit.audit_workflows([wf(hk={}, docs={})], required=[]) == audit.RepoAudit()
 

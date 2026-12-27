@@ -151,6 +151,17 @@ async def test_fetch_commit_dates_empty_repo_returns_empty_list(
     assert dates == {"repo-a": []}
 
 
+async def test_fetch_commit_dates_treats_a_repo_without_commits_as_inactive(
+    httpx2_mock: respx.Router,
+):
+    httpx2_mock.get(f"{API_BASE}/repos/hugoh/repo-a/commits").mock(
+        return_value=httpx.Response(409, json={"message": "Git Repository is empty."})
+    )
+    repo = Repo(name="repo-a", default_branch="", is_private=False, is_fork=False)
+    since = datetime(2026, 1, 1, tzinfo=UTC)
+    assert await fetch_commit_dates("hugoh", [repo], "hugoh", since) == {"repo-a": []}
+
+
 async def test_fetch_commit_dates_filters_by_author_param(httpx2_mock: respx.Router):
     httpx2_mock.get(
         f"{API_BASE}/repos/hugoh/repo-a/commits", params={"author": "hugoh"}

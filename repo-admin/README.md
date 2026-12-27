@@ -38,8 +38,9 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   (`hk.pkl`, `mise.toml`, `.renovaterc.json`, editor/lint config, `LICENSE`)
   plus the workflow callers the feature flags ask for (`--release`,
   `--pypi`, `--pages`, `--action`; `ci.yml` holds `hk`,
-  the `ci-gate` job and, with `--release`, the release jobs that wait on it;
-  `--private` saves Actions minutes: `ci-gate` is kept only for a release, and
+  the `ci-gate` job and, with `--release` or `--pages`, the release and deploy
+  jobs that wait on it; `--pages` builds with the repo's `pages-build` mise task;
+  `--private` saves Actions minutes: `ci-gate` is kept only for those jobs, and
   Renovate rebases only on conflict),
   then `jj git init`. One-shot,
   not `copier update`: after this Renovate keeps every version line current
@@ -110,7 +111,7 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   `config/required-check-ignore.yaml` (a mapping of repo name to job or check
   names): it is never required, nor reported as a job outside the gate. The
   closing summary also audits each repo's workflows and default branch
-  (read-only, changes nothing): a release job not behind any gate job; a release
+  (read-only, changes nothing): a release or deploy job not behind any gate job; a release
   gated only by `needs:` on the checks (no `ci-gate`, informational); a
   `ci-gate` that is not a required check; jobs that run on PRs without a
   required check waiting on them, so that a PR can merge while they fail (left
