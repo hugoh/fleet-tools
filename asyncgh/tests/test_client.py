@@ -765,3 +765,62 @@ async def test_a_post_is_only_resent_when_github_cannot_have_acted_on_it(
         route.mock(return_value=failure)
         await api_raw("POST", "/x")
     assert route.call_count == calls
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "mutation { addStar { id } }",
+        "# star it\n  mutation Star($id: ID!) { addStar(id: $id) { id } }",
+        "fragment F on Repo { id } mutation { addStar { ...F } }",
+    ],
+)
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.Response(502), httpx.Response(200, content=b""), httpx2.ReadTimeout("slow")],
+    ids=["502", "no body", "timeout"],
+)
+async def test_graphql_never_resends_a_mutation_github_may_have_run(
+    httpx2_mock: respx.Router, query, failure
+):
+    route = httpx2_mock.post(f"{API_BASE}/graphql").mock(side_effect=[failure] * 4)
+    with pytest.raises(GhError):
+        await graphql(query)
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        httpx.Response(403, json=_SECONDARY_LIMIT_BODY),
+        httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]}),
+        httpx2.ConnectError("no route"),
+    ],
+    ids=["secondary limit", "RATE_LIMITED", "not connected"],
+)
+async def test_graphql_resends_a_mutation_github_did_not_run(
+    httpx2_mock: respx.Router, refusal
+):
+    httpx2_mock.post(f"{API_BASE}/graphql").mock(
+        side_effect=[refusal, httpx.Response(200, json={"data": {"ok": True}})]
+    )
+    assert await graphql("mutation { ok }") == {"ok": True}
+
+
+async def test_paginated_limits_how_many_pages_are_fetched_at_once(monkeypatch):
+    running = peak = 0
+
+    async def slow_page(self, method, path, **kwargs):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        links = f'<{API_BASE}/x?page=2>; rel="next", <{API_BASE}/x?page=50>; rel="last"'
+        return httpx2.Response(200, json=[{"path": path}], headers={"link": links})
+
+    monkeypatch.setattr(GitHubClient, "api_raw", slow_page)
+    gh = GitHubClient(token="t")
+    lists = await asyncio.gather(gh.paginated("GET", "/x"), gh.paginated("GET", "/y"))
+    assert [len(items) for items in lists] == [50, 50]
+    assert peak == client.MAX_CONCURRENT_PAGES

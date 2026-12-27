@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import subprocess
 import time
 from collections.abc import Callable, Generator
@@ -33,6 +34,9 @@ RETRY_WAIT_JITTER = 1.0
 # GitHub: on a secondary rate limit with no Retry-After, wait at least a
 # minute -- the default backoff (seconds) just retries inside the penalty.
 SECONDARY_RATE_LIMIT_WAIT = 60.0
+# GitHub refuses more than 100 concurrent requests, shared with everything else
+# the token is used for.
+MAX_CONCURRENT_PAGES = 10
 
 
 class GhError(RuntimeError):
@@ -188,6 +192,16 @@ def _should_retry_graphql(exc: BaseException) -> bool | float:
     if isinstance(exc, _GraphQLInvalidBody):
         return True
     return _should_retry(exc)
+
+
+def _should_retry_mutation(exc: BaseException) -> bool | float:
+    """_should_retry_post's rule, for a query that writes."""
+    if isinstance(exc, _GraphQLRateLimited):
+        return SECONDARY_RATE_LIMIT_WAIT
+    return _should_retry_post(exc)
+
+
+_MUTATION = re.compile(r"(^|\})\s*mutation\b", re.MULTILINE)
 
 
 def _format_graphql_errors(errors: list[dict]) -> str:
@@ -358,6 +372,7 @@ class GitHubClient:
         self._lock = asyncio.Lock()
         self._viewer: str | None = None
         self._viewer_lock = asyncio.Lock()
+        self._page_slots = asyncio.Semaphore(MAX_CONCURRENT_PAGES)
 
     async def _get_http(self) -> httpx2.AsyncClient:
         if self._http is None:
@@ -524,10 +539,15 @@ class GitHubClient:
         transport errors, retryable HTTP statuses, and RATE_LIMITED
         together -- calling api_raw here (which retries on its own) would
         compound two retry loops into up to max_retries**2 real requests.
+
+        A mutation is only retried when GitHub can't have run it: on a rate
+        limit or a failed connection.
         """
         try:
             async for attempt in stamina.retry_context(
-                on=_should_retry_graphql,
+                on=_should_retry_mutation
+                if _MUTATION.search(query)
+                else _should_retry_graphql,
                 attempts=self._max_retries + 1,
                 timeout=None,
                 wait_initial=RETRY_WAIT_INITIAL,
@@ -597,7 +617,8 @@ class GitHubClient:
         GitHub reports as incomplete raises GhError.
 
         When the first response carries a `rel="last"` link the remaining
-        pages are fetched concurrently; otherwise `rel="next"` is followed
+        pages are fetched concurrently, MAX_CONCURRENT_PAGES at a time for the
+        whole client; otherwise `rel="next"` is followed
         one page at a time.
         """
         first = await self._page(method, path, params)
@@ -619,7 +640,8 @@ class GitHubClient:
     async def _page(
         self, method: str, url: str, params: dict | None
     ) -> httpx2.Response:
-        response = await self.api_raw(method, url, params=params)
+        async with self._page_slots:
+            response = await self.api_raw(method, url, params=params)
         raise_for_error(response)
         return response
 

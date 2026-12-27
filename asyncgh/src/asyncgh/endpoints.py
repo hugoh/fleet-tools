@@ -111,7 +111,7 @@ def encrypt_secret_value(public_key_b64: str, value: str) -> str:
 
 
 def _secrets_path(owner: str, repo_name: str, environment: str | None) -> str:
-    scope = f"environments/{environment}" if environment else "actions"
+    scope = f"environments/{quote(environment, safe='')}" if environment else "actions"
     return f"/repos/{owner}/{repo_name}/{scope}/secrets"
 
 

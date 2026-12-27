@@ -252,7 +252,13 @@ async def test_set_repo_variable_raises_on_a_non_404_error(httpx2_mock: respx.Ro
         await set_repo_variable("hugoh", "repo", "NAME", "the-value")
 
 
-async def test_set_repo_secret_targets_an_environment(monkeypatch):
+@pytest.mark.parametrize(
+    ("environment", "segment"),
+    [("release", "release"), ("prod/eu #1", "prod%2Feu%20%231")],
+)
+async def test_set_repo_secret_targets_an_environment(
+    monkeypatch, environment, segment
+):
     paths = []
 
     class Client:
@@ -266,12 +272,12 @@ async def test_set_repo_secret_targets_an_environment(monkeypatch):
         "r",
         "NAME",
         "v",
-        environment="release",
+        environment=environment,
         client=cast(GitHubClient, Client()),
     )
     assert paths == [
-        ("GET", "/repos/o/r/environments/release/secrets/public-key"),
-        ("PUT", "/repos/o/r/environments/release/secrets/NAME"),
+        ("GET", f"/repos/o/r/environments/{segment}/secrets/public-key"),
+        ("PUT", f"/repos/o/r/environments/{segment}/secrets/NAME"),
     ]
 
 

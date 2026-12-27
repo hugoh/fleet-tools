@@ -66,7 +66,8 @@ in the same single retry loop: GitHub answers GraphQL rate limiting with HTTP
 200 and an `errors[].type == "RATE_LIMITED"` body, invisible to a
 status-based retry. Any other GraphQL error (bad query, not found) is not
 transient and raises immediately, with the failing error's `type` on
-`GhError.error_type`.
+`GhError.error_type`. A mutation follows the POST rule: it is only resent on a
+rate limit or a failed connection.
 
 ## Pagination
 
@@ -77,7 +78,8 @@ in an object; name it with `key`:
 await paginated("GET", "/search/repositories", params={"q": "topic:x"}, key="items")
 ```
 
-It raises `GhError` if GitHub reports a search as incomplete.
+A client fetches at most 10 pages at a time. It raises `GhError` if GitHub
+reports a search as incomplete.
 
 ## Redirects
 
