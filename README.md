@@ -35,7 +35,7 @@ there is one source of truth and no template drift.
 
 ```text
 uv sync
-./repo-admin.sh sync              # merge + protection + security, fleet-wide
+./repo-admin.sh sync              # every repo setting, fleet-wide
 ./repo-admin.sh repo scaffold ../new-repo --release --tests python
 ```
 

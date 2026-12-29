@@ -9,7 +9,7 @@ files that get scaffolded once and then maintained by Renovate.
 Run from `fleet-tools/`:
 
 ```text
-./repo-admin.sh sync            # merge + protection + security
+./repo-admin.sh sync            # everything below, and more
 ./repo-admin.sh pages sync      # only for repos in config/pages-domains.yaml
 ```
 
@@ -23,6 +23,8 @@ Run from `fleet-tools/`:
 - **`security sync`** — Dependabot alerts (all repos; security-update PRs are
   turned off) + (public repos) secret scanning, private vulnerability
   reporting, CodeQL default setup.
+- **`watch sync`** — subscribes you to each repo, so GitHub notifies you of new
+  issues and PRs. GitHub no longer watches new repos automatically.
 
 ## Per-repo files (scaffold once, Renovate maintains)
 
@@ -146,7 +148,7 @@ cd fleet-tools
 /project-setup                       # from the new repo: jj policy + CLAUDE.md
 # review, jj commit
 gh repo create hugoh/my-new-repo --private --source ../my-new-repo --push
-./repo-admin.sh sync my-new-repo     # merge / protection / security
+./repo-admin.sh sync my-new-repo     # settings, and watch it
 ```
 
 Flags: `--private` (fewer Actions minutes: no `ci-gate`, as the Free plan can't

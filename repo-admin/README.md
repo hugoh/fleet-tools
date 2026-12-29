@@ -64,7 +64,8 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   to watching. GitHub then emails new issues, PRs and their comments, provided
   email is enabled for "Watching" at github.com/settings/notifications. That
   setting, and the "Custom: Issues + Pull requests" watch level, have no API.
-  Not part of the meta `sync`, since it changes your account, not the repos.
+  Unlike the other syncs this changes your account, not the repos: a repo you
+  unwatched or ignored on purpose is watched again unless you `--skip` it.
 
 - **`merge sync [--dry-run]`** — enables auto-merge,
   delete-branch-on-merge, and PR-branch auto-update (the last one matters
@@ -144,7 +145,7 @@ uv run repo_admin.py <resource> <verb> [repo ...] \
   not failed, as are repos with no CodeQL-supported language).
 
 - **`sync [--dry-run]`** — runs `merge sync`, `features sync`, `environments sync`,
-  `protection sync`, `security sync`, then `pages sync` in sequence, with `merge sync`'s
+  `protection sync`, `security sync`, `pages sync`, then `watch sync` in sequence, with `merge sync`'s
   squash-title step moved to just after `protection sync` so a repo that
   newly gets `semantic-pr` required is fully set up in one run. One command failing
   doesn't stop the others; the exit code is nonzero if any of them failed.

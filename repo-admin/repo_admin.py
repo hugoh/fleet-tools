@@ -25,7 +25,7 @@ Usage: repo_admin.py <resource> <verb> [repo ...] [--dry-run] [--verbose] [--ski
                                  issues and PRs
   security sync                 enable free, native GitHub security features
   sync                          run merge/features/environments/protection/
-                                 security/pages sync, in that order
+                                 security/pages/watch sync, in that order
   pages    status               list repos with GitHub Pages enabled and
                                  their custom domain, flagging ones missing
                                  from config/pages-domains.yaml
@@ -1411,7 +1411,7 @@ async def cmd_config_bootstrap(args: argparse.Namespace) -> int:
 
 
 async def cmd_sync(args: argparse.Namespace) -> int:
-    """Runs merge, features, environments, protection, security, then pages sync
+    """Runs merge, features, environments, protection, security, pages, then watch sync
     (matching the README's ordering -- merge sync's PR-branch auto-update
     makes protection sync's auto-merge-friendly baseline behave as
     intended). merge sync's squash-title step is split out to run right
@@ -1429,6 +1429,7 @@ async def cmd_sync(args: argparse.Namespace) -> int:
         ("squash title sync", _squash_title_sync),
         ("security sync", cmd_security_sync),
         ("pages sync", _cmd_pages_sync_mapped_only),
+        ("watch sync", _watch_sync),
     ):
         print(f"== {name} ==")
         try:

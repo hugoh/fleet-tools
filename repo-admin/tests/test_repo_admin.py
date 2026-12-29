@@ -548,6 +548,7 @@ async def test_cmd_sync_runs_squash_title_after_protection(monkeypatch):
     monkeypatch.setattr(repo_admin, "_squash_title_sync", recorder("squash-title"))
     monkeypatch.setattr(repo_admin, "cmd_security_sync", recorder("security-features"))
     monkeypatch.setattr(repo_admin, "cmd_pages_sync", recorder("pages"))
+    monkeypatch.setattr(repo_admin, "_watch_sync", recorder("watch"))
     args = argparse.Namespace(dry_run=True, repos=[], skip=None, verbose=False)
     assert await repo_admin.cmd_sync(args) == 0
     assert calls == [
@@ -557,6 +558,7 @@ async def test_cmd_sync_runs_squash_title_after_protection(monkeypatch):
         "squash-title",
         "security-features",
         "pages",
+        "watch",
     ]
 
 
@@ -585,11 +587,16 @@ async def test_cmd_sync_continues_after_a_command_fails_and_returns_nonzero(
         calls.append("security-features")
         return 0
 
+    async def fake_watch(args):
+        calls.append("watch")
+        return 0
+
     monkeypatch.setattr(repo_admin, "_merge_settings_sync", failing)
     monkeypatch.setattr(repo_admin, "_features_sync", fake_features)
     monkeypatch.setattr(repo_admin, "_squash_title_sync", fake_squash_title)
     monkeypatch.setattr(repo_admin, "cmd_protection_sync", fake_branch_protection)
     monkeypatch.setattr(repo_admin, "cmd_security_sync", fake_security_features)
+    monkeypatch.setattr(repo_admin, "_watch_sync", fake_watch)
     args = argparse.Namespace(dry_run=True, repos=[], skip=None, verbose=False)
     assert await repo_admin.cmd_sync(args) == 1
     assert calls == [
@@ -598,6 +605,7 @@ async def test_cmd_sync_continues_after_a_command_fails_and_returns_nonzero(
         "branch-protection",
         "squash-title",
         "security-features",
+        "watch",
     ]
 
 
@@ -613,11 +621,12 @@ async def test_cmd_sync_returns_nonzero_when_a_command_returns_nonzero(monkeypat
     monkeypatch.setattr(repo_admin, "_squash_title_sync", fake_zero)
     monkeypatch.setattr(repo_admin, "cmd_protection_sync", fake_zero)
     monkeypatch.setattr(repo_admin, "cmd_security_sync", fake_zero)
+    monkeypatch.setattr(repo_admin, "_watch_sync", fake_zero)
     args = argparse.Namespace(dry_run=True, repos=[], skip=None, verbose=False)
     assert await repo_admin.cmd_sync(args) == 1
 
 
-async def test_cmd_sync_runs_pages_sync_last_for_mapped_repos_only(monkeypatch):
+async def test_cmd_sync_runs_pages_sync_for_mapped_repos_only(monkeypatch):
     seen = []
 
     async def fake_zero(args):
@@ -632,6 +641,7 @@ async def test_cmd_sync_runs_pages_sync_last_for_mapped_repos_only(monkeypatch):
     monkeypatch.setattr(repo_admin, "_squash_title_sync", fake_zero)
     monkeypatch.setattr(repo_admin, "cmd_protection_sync", fake_zero)
     monkeypatch.setattr(repo_admin, "cmd_security_sync", fake_zero)
+    monkeypatch.setattr(repo_admin, "_watch_sync", fake_zero)
     monkeypatch.setattr(repo_admin, "cmd_pages_sync", fake_pages)
     monkeypatch.setattr(
         repo_admin.lib, "default_pages_domains", lambda: {"awesome-jj": DOMAIN}
@@ -1794,6 +1804,7 @@ async def test_cmd_sync_stops_after_rate_limit_error(monkeypatch, capsys):
         "_squash_title_sync",
         "cmd_security_sync",
         "_cmd_pages_sync_mapped_only",
+        "_watch_sync",
     ):
         monkeypatch.setattr(repo_admin, name, later)
     args = argparse.Namespace()
