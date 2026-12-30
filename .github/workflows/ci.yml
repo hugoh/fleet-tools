@@ -25,14 +25,14 @@ concurrency:
 
 jobs:
   hk:
-    uses: hugoh/gh-workflows/.github/workflows/hk.yml@a685ca182ddd031c5e2855e0d4d0a806725a365f # v1.50.2
+    uses: hugoh/gh-workflows/.github/workflows/hk.yml@c5403d877306a7a5900786c61f2a9be50347ab08 # v1.58.2
     permissions:
       contents: read
       packages: read
       statuses: write
 
   site:
-    uses: hugoh/gh-workflows/.github/workflows/pages-build.yml@dc97bc8767de1fb20116293aa7fcb20fcdcf81df # v1.54.0
+    uses: hugoh/gh-workflows/.github/workflows/pages-build.yml@c5403d877306a7a5900786c61f2a9be50347ab08 # v1.58.2
     permissions:
       contents: read
     with:
@@ -92,7 +92,7 @@ jobs:
 
       - id: bump
         if: inputs.tag == '' && inputs.prerelease == ''
-        uses: hugoh/cog-bump@ac9398df66bbccdc1aaad0d4fe8dfe4e35ee768e # v0.5.0
+        uses: hugoh/cog-bump@d13f211838e5c19a44399c6c9f78ff2aefd57274 # v0.6.1
         with:
           config: cog.toml
 
@@ -198,7 +198,7 @@ jobs:
   pages:
     needs: ci-gate
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    uses: hugoh/gh-workflows/.github/workflows/pages-deploy.yml@dc97bc8767de1fb20116293aa7fcb20fcdcf81df # v1.54.0
+    uses: hugoh/gh-workflows/.github/workflows/pages-deploy.yml@c5403d877306a7a5900786c61f2a9be50347ab08 # v1.58.2
     permissions:
       pages: write
       id-token: write
