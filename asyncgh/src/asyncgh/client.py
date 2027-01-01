@@ -220,9 +220,22 @@ def _format_graphql_errors(errors: list[dict]) -> str:
     return "; ".join(parts)
 
 
+def _format_rest_error(error: object) -> str:
+    """One entry of a REST `errors[]`: GitHub sends plain strings, objects with
+    a `message`, and objects with only `resource`, `field` and `code`.
+    """
+    if not isinstance(error, dict):
+        return str(error)
+    if message := error.get("message"):
+        return str(message)
+    parts = [str(error[k]) for k in ("resource", "field", "code") if error.get(k)]
+    return " ".join(parts) or str(error)
+
+
 def error_message(response: httpx2.Response) -> str:
-    """Extracts GitHub's own `message` field from an error response body,
-    falling back to the raw response text if the body isn't JSON, or isn't
+    """Extracts GitHub's own `message` field from an error response body, with
+    the reasons in `errors`: a 422's message is often only "Validation Failed".
+    Falls back to the raw response text if the body isn't JSON, or isn't
     a JSON object (e.g. a bare array or string, which `.get()` can't handle).
     """
     try:
@@ -231,7 +244,13 @@ def error_message(response: httpx2.Response) -> str:
         return response.text
     if not isinstance(body, dict):
         return response.text
-    return body.get("message", response.text)
+    message = body.get("message", response.text)
+    errors = body.get("errors")
+    if not errors:
+        return message
+    if not isinstance(errors, list):
+        errors = [errors]
+    return f"{message}: {'; '.join(map(_format_rest_error, errors))}"
 
 
 def raise_for_error(response: httpx2.Response) -> None:
