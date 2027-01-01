@@ -43,6 +43,29 @@ async def test_error_message_prefers_json_message_field(httpx2_mock: respx.Route
     assert error_message(response) == "not found"
 
 
+@pytest.mark.parametrize(
+    ("errors", "expected"),
+    [
+        (["Actor must be installed"], "Validation Failed: Actor must be installed"),
+        (
+            [{"resource": "Label", "field": "name", "code": "already_exists"}],
+            "Validation Failed: Label name already_exists",
+        ),
+        (
+            [{"resource": "Ruleset", "code": "custom", "message": "bad app"}, "two"],
+            "Validation Failed: bad app; two",
+        ),
+        ([{"reason": "odd"}], "Validation Failed: {'reason': 'odd'}"),
+        ("just text", "Validation Failed: just text"),
+        ([], "Validation Failed"),
+        (None, "Validation Failed"),
+    ],
+)
+def test_error_message_includes_githubs_reasons(errors: object, expected: str):
+    body = {"message": "Validation Failed", "errors": errors}
+    assert error_message(httpx2.Response(422, json=body)) == expected
+
+
 async def test_error_message_falls_back_to_raw_text_for_non_json_body(
     httpx2_mock: respx.Router,
 ):
